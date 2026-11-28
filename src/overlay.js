@@ -752,13 +752,20 @@ function rowPlaces() {
   return new Map([...resultsList.querySelectorAll('.row[data-key]')].map((row) => [row.dataset.key, row.getBoundingClientRect()]));
 }
 
-function glide(change) {
+// How the box's first rows appear as it opens out of its bar: cut by the
+// growing edge, fading out towards it, each fading in as the edge reaches
+// it, or all fading in once the box has opened. Four ways to try side by
+// side on real pages; the try-open page picks one.
+let openStyle = 'clip';
+
+function glide(change, { opening = false } = {}) {
   const before = box.getBoundingClientRect();
   const rows = rowPlaces();
   change();
   placeSheet();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const after = box.getBoundingClientRect();
+  const style = opening ? openStyle : 'clip';
   if (after.width > 0 && after.height > 0 && (before.width !== after.width || before.height !== after.height || before.top !== after.top)) {
     const place = ({ left, top, width, height }) => ({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
     sheet.animate([place(before), place(after)], GLIDE);
@@ -766,18 +773,41 @@ function glide(change) {
     // as the surface has grown.
     const radius = getComputedStyle(sheet).borderRadius;
     const inset = `inset(${before.top - after.top}px ${after.right - before.right}px ${after.bottom - before.bottom}px ${before.left - after.left}px round ${radius})`;
-    box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
+    const clip = [{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }];
+    if (style === 'soft') {
+      const feather = 26;
+      Object.assign(box.style, { maskImage: `linear-gradient(#000 calc(100% - ${feather}px), transparent)`, maskRepeat: 'no-repeat' });
+      box.animate([{ ...clip[0], maskSize: `100% ${before.height}px` }, { ...clip[1], maskSize: `100% ${after.height + feather}px` }], GLIDE)
+        .finished.catch(() => {}).finally(() => Object.assign(box.style, { maskImage: '', maskRepeat: '' }));
+    } else {
+      box.animate(clip, GLIDE);
+    }
   }
+  const growth = Math.max(after.height - before.height, 1);
+  const appearing = (element) => {
+    if (style === 'follow') {
+      const reach = Math.min(Math.max((element.getBoundingClientRect().top - after.top - before.height) / growth, 0), 1);
+      element.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 150, delay: GLIDE.duration * 0.55 * reach, easing: 'ease-out', fill: 'backwards' });
+    } else if (style === 'after') {
+      element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 130, delay: GLIDE.duration - 40, easing: 'ease-out', fill: 'backwards' });
+    } else {
+      element.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
+    }
+  };
   for (const row of resultsList.querySelectorAll('.row')) {
     const was = rows.get(row.dataset.key);
     if (!was) {
-      row.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
+      appearing(row);
       continue;
     }
     const now = row.getBoundingClientRect();
     if (was.left !== now.left || was.top !== now.top) {
       row.animate([{ transform: `translate(${was.left - now.left}px, ${was.top - now.top}px)` }, { transform: 'none' }], GLIDE);
     }
+  }
+  if (opening && (style === 'follow' || style === 'after')) {
+    for (const offer of box.querySelectorAll('.offer:not([hidden])')) appearing(offer);
   }
 }
 
@@ -1053,7 +1083,7 @@ async function start() {
     mode === 'tab' ? chrome.tabs.getCurrent() : null,
     chrome.tabs.query({ windowType: 'normal' }),
     chrome.extension.isAllowedFileSchemeAccess(),
-    chrome.storage.local.get('filesDismissed'),
+    chrome.storage.local.get(['filesDismissed', 'openStyle']),
     chrome.storage.session.get('overlayQuery'),
     params.get('picture') === '1' ? chrome.storage.session.get('overlayPicture') : {},
   ]).then((read) => {
@@ -1069,6 +1099,7 @@ async function start() {
   });
   const loaded = Date.now();
   filesDismissed = dismissals.filesDismissed === true;
+  openStyle = dismissals.openStyle ?? openStyle;
   onFilePage = isFileAddress(tabs.find((tab) => tab.id === Number(params.get('back')))?.url ?? '');
   target = self ?? tabs.find((tab) => tab.id === Number(params.get('tab')));
   if (!target) {
@@ -1087,7 +1118,7 @@ async function start() {
   const openBox = () => glide(() => {
     box.classList.remove('opening');
     render();
-  });
+  }, { opening: true });
   if (mode === 'frame') {
     const onShown = (event) => {
       if (event.source !== window.parent || event.data !== 'one-search:shown') return;
