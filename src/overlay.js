@@ -3,6 +3,9 @@ import { browserPages, quickActions } from './quick-actions.js';
 import { chatSearch } from './chat-search.js';
 import { isCtrlT, overlayShortcut } from './shortcut.js';
 
+// When this script began, for the opening's timings.
+const scriptRan = Date.now();
+
 // The overlay opened instead of a new tab: type an address, a search or the
 // name of an action, or pick one of the open tabs, and only then does
 // a tab open. It runs over a page (frame) or as a tab of its own (tab).
@@ -363,8 +366,15 @@ if (mode === 'frame') {
 }
 
 function close() {
-  if (mode === 'frame') window.parent.postMessage('one-search:close', '*');
+  if (mode === 'frame') {
+    reportSteps({ closed: Date.now() });
+    window.parent.postMessage('one-search:close', '*');
+  }
 }
+
+// The opening's steps go to the worker once, when the box is open or, closed
+// before, when it closes.
+let reportSteps = () => {};
 
 // Leaving without a choice. The overlay that took a New Tab page's place goes
 // with its tab, back to the tab selected before, as long as the window keeps
@@ -807,10 +817,17 @@ let altEntered = false;
 // nothing else is laid out by, so each frame of it costs little.
 const GLIDE = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' };
 const sheet = document.getElementById('sheet');
+const shade = document.getElementById('shade');
 
-function placeSheet() {
-  const { left, top, width, height } = box.getBoundingClientRect();
+// The surface lies under the box, or while a glide runs, under every place
+// the glide takes the box through, and shows only as much as its clip lets.
+let gliding = null;
+
+function placeSheet(area = null) {
+  if (gliding && !area) return;
+  const { left, top, width, height } = area ?? box.getBoundingClientRect();
   Object.assign(sheet.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  if (!area) Object.assign(shade.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
 }
 
 function rowPlaces() {
@@ -850,17 +867,40 @@ function glideTimeAt(progress) {
 function glide(change, { opening = false } = {}) {
   const before = box.getBoundingClientRect();
   const rows = rowPlaces();
+  for (const animation of [...sheet.getAnimations(), ...shade.getAnimations()]) animation.cancel();
+  gliding = null;
   change();
   placeSheet();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const after = box.getBoundingClientRect();
   if (after.width > 0 && after.height > 0 && (before.width !== after.width || before.height !== after.height || before.top !== after.top)) {
-    const place = ({ left, top, width, height }) => ({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-    const surface = sheet.animate([place(before), place(after)], GLIDE);
-    if (opening) openingRun = { surface, top: after.top, start: before.height, growth: Math.max(after.height - before.height, 1) };
-    // What the box holds already lies at its new size; it shows only as far
-    // as the surface has grown.
+    // The surface, its shadow and what the box holds all move on the
+    // compositor: the surface is clipped from where the box was to where it
+    // is, the shadow scaled from the one to the other, and the box, which
+    // holds its content at its new size already, clipped to the surface. So
+    // nothing the box holds shows past the surface, in any frame.
+    const area = {
+      left: Math.min(before.left, after.left),
+      top: Math.min(before.top, after.top),
+      right: Math.max(before.right, after.right),
+      bottom: Math.max(before.bottom, after.bottom),
+    };
+    const run = { after };
+    gliding = run;
+    placeSheet({ left: area.left, top: area.top, width: area.right - area.left, height: area.bottom - area.top });
     const radius = getComputedStyle(sheet).borderRadius;
+    const within = (rect) => `inset(${rect.top - area.top}px ${area.right - rect.right}px ${area.bottom - rect.bottom}px ${rect.left - area.left}px round ${radius})`;
+    const surface = sheet.animate([{ clipPath: within(before) }, { clipPath: within(after) }], GLIDE);
+    shade.animate([
+      { transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width}, ${before.height / after.height})` },
+      { transform: 'none' },
+    ], GLIDE);
+    surface.finished.then(() => {
+      if (gliding !== run) return;
+      gliding = null;
+      placeSheet();
+    }, () => {});
+    if (opening) openingRun = { surface, top: after.top, start: before.height, growth: Math.max(after.height - before.height, 1) };
     const inset = `inset(${before.top - after.top}px ${after.right - before.right}px ${after.bottom - before.bottom}px ${before.left - after.left}px round ${radius})`;
     box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
   }
@@ -891,12 +931,23 @@ function glide(change, { opening = false } = {}) {
 // each key typed. A resize of the frame, as when it learns the page's zoom,
 // moves the box under a glide that still runs, which then ends where the box
 // lies now.
-new ResizeObserver(placeSheet).observe(box);
+// A change of the box's size outside a glide while one runs, as when the
+// sites' searches arrive, ends the glide with the surface under the box.
+new ResizeObserver(() => {
+  if (gliding) {
+    const { width, height } = box.getBoundingClientRect();
+    if (width === gliding.after.width && height === gliding.after.height) return;
+    for (const animation of [...sheet.getAnimations(), ...shade.getAnimations()]) animation.cancel();
+    gliding = null;
+  }
+  placeSheet();
+}).observe(box);
 window.addEventListener('resize', () => {
-  for (const animation of sheet.getAnimations()) animation.cancel();
+  for (const animation of [...sheet.getAnimations(), ...shade.getAnimations()]) animation.cancel();
+  gliding = null;
   placeSheet();
 });
-window.addEventListener('scroll', placeSheet, true);
+window.addEventListener('scroll', () => placeSheet(), true);
 
 function setNumberMode(on) {
   numberMode = on;
@@ -1149,16 +1200,6 @@ document.getElementById('history-dismiss').addEventListener('click', async () =>
   await chrome.storage.local.set({ historyDismissed: true });
 });
 
-// Draws the busy page's picture behind the box, once it is the picture of
-// the tab this overlay stands for.
-function showPicture(picture) {
-  if (!picture || picture.tabId !== Number(params.get('back'))) return false;
-  document.body.classList.add('picture');
-  document.body.style.setProperty('--picture', `url("${picture.image}")`);
-  chrome.storage.session.remove('overlayPicture').catch(() => {});
-  return true;
-}
-
 async function start() {
   const offered = Promise.all([offerSetup(), offerHistory(), offerPages()]).catch(() => {});
   // Everything the first picture needs is read at once.
@@ -1171,20 +1212,7 @@ async function start() {
     chrome.extension.isAllowedFileSchemeAccess(),
     chrome.storage.local.get('filesDismissed'),
     chrome.storage.session.get(['overlayQuery', 'icons']),
-    params.get('picture') === '1' ? chrome.storage.session.get('overlayPicture') : {},
-  ]).then((read) => {
-    // Opened as a tab because the page was busy: the page's picture, dimmed
-    // and blurred, stands behind the box as the page itself would.
-    const { overlayPicture } = read.pop();
-    if (!showPicture(overlayPicture) && params.get('picture') === '1') {
-      // A page slow to give its picture sends it after the tab opened.
-      const onPicture = (changes, area) => {
-        if (area === 'session' && showPicture(changes.overlayPicture?.newValue)) chrome.storage.onChanged.removeListener(onPicture);
-      };
-      chrome.storage.onChanged.addListener(onPicture);
-    }
-    return read;
-  });
+  ]);
   const loaded = Date.now();
   filesDismissed = dismissals.filesDismissed === true;
   onFilePage = isFileAddress(tabs.find((tab) => tab.id === Number(params.get('back')))?.url ?? '');
@@ -1211,14 +1239,27 @@ async function start() {
     return image.decode().catch(() => {});
   }));
   await Promise.all([offered, Promise.race([iconsDecoded, new Promise((resolve) => setTimeout(resolve, 60))])]);
-  const openBox = () => glide(() => {
-    box.classList.remove('opening');
-    render();
-  }, { opening: true });
+  const decoded = Date.now();
+  let shown;
+  // History and the sites' searches are read and indexed once the box is
+  // open: done while it opens, the work holds up the frames the opening is
+  // drawn in.
+  let markOpen;
+  const isOpen = new Promise((resolve) => {
+    markOpen = resolve;
+  });
+  const openBox = () => {
+    glide(() => {
+      box.classList.remove('opening');
+      render();
+    }, { opening: true });
+    (openingRun?.surface.finished ?? Promise.resolve()).catch(() => {}).then(markOpen);
+  };
   if (mode === 'frame') {
     const onShown = (event) => {
       if (event.source !== window.parent || event.data !== 'one-search:shown') return;
       window.removeEventListener('message', onShown);
+      shown = Date.now();
       openBox();
     };
     window.addEventListener('message', onShown);
@@ -1226,14 +1267,26 @@ async function start() {
     openBox();
   }
   query.focus();
-  // History is read and indexed once the overlay shows, since thousands of
-  // pages hold up its first picture by tens of milliseconds; text typed
-  // before then gets its history rows when the index is ready.
+  let ready;
+  let reported = false;
+  reportSteps = (last) => {
+    if (reported) return;
+    reported = true;
+    const steps = { frameStarted: performance.timeOrigin, scriptRan, loaded, decoded, ready, shown, ...last };
+    chrome.runtime.sendMessage({ type: 'overlayReady', tabId: target.id, steps }).catch(() => {});
+  };
   requestAnimationFrame(() => {
     if (mode === 'frame') {
+      ready = Date.now();
       window.parent.postMessage('one-search:ready', '*');
-      chrome.runtime.sendMessage({ type: 'overlayReady', tabId: target.id, frameStarted: performance.timeOrigin, loaded, ready: Date.now() }).catch(() => {});
+      // A page that never shows the frame leaves it to read history all
+      // the same.
+      setTimeout(markOpen, 1000);
     }
+  });
+  // Text typed before then gets its history rows when the index is ready.
+  isOpen.then(() => {
+    if (mode === 'frame') reportSteps({ opened: Date.now() });
     setTimeout(remember);
     setTimeout(readSearchAddresses);
   });

@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
+import { inflateSync } from 'node:zlib';
 import { after, afterEach, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createSandbox, findBrowserExecutable, launchBrowser, waitFor } from './browser.js';
@@ -187,7 +188,10 @@ function openTab(worker, windowId, name, { pinned = false, ...properties } = {})
 }
 
 async function waitForTitle(worker, tabId, title) {
-  await waitFor(() => worker.run(async (id, title) => (await chrome.tabs.get(id)).title === title, tabId, title));
+  await waitFor(() => worker.run(async (id, title) => (await chrome.tabs.get(id)).title === title, tabId, title)).catch(async (error) => {
+    const tabs = await worker.run(async () => (await chrome.tabs.query({})).map((tab) => [tab.id, tab.windowId, tab.title, tab.pendingUrl || tab.url, tab.status, tab.active, tab.pinned]));
+    throw new Error(`${error.message}\ntab ${tabId}, tabs: ${JSON.stringify(tabs)}`);
+  });
 }
 
 // Two normal windows, the first with the pinned tabs 'a' and 'b'.
@@ -372,7 +376,10 @@ async function openingTimeline(browser, page, until) {
         const icon = element.querySelector('img');
         return { top, bottom, opacity: Number(getComputedStyle(element).opacity), icon: icon ? icon.complete && icon.naturalWidth > 0 : null };
       });
-      return { time: times.length ? Math.round(Math.max(...times)) : null, sheetBottom: surface.getBoundingClientRect().bottom, parts };
+      // The surface shows down to where its clip lets it.
+      const clipped = /^inset\(([-\d.]+)px(?: ([-\d.]+)px)?(?: ([-\d.]+)px)?/.exec(getComputedStyle(surface).clipPath);
+      const below = clipped ? Number(clipped[3] ?? clipped[1]) : 0;
+      return { time: times.length ? Math.round(Math.max(...times)) : null, sheetBottom: surface.getBoundingClientRect().bottom - below, parts };
     });
     samples.push(sample);
     // Once every animation has ended the box is open.
@@ -380,6 +387,166 @@ async function openingTimeline(browser, page, until) {
   }
   await connection.send('Animation.setPlaybackRate', { playbackRate: 1 }, paused);
   return { frame, samples };
+}
+
+// The pixels of a PNG, for reading the frames a screencast gives.
+function decodePng(buffer) {
+  let at = 8;
+  let width;
+  let height;
+  let channels;
+  const data = [];
+  while (at < buffer.length) {
+    const length = buffer.readUInt32BE(at);
+    const type = buffer.toString('ascii', at + 4, at + 8);
+    const body = buffer.subarray(at + 8, at + 8 + length);
+    if (type === 'IHDR') {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      channels = { 2: 3, 6: 4 }[body[9]];
+      if (body[8] !== 8 || !channels || body[12] !== 0) throw new Error(`a PNG of 8 bit RGB or RGBA, not interlaced, expected: ${[...body.subarray(8, 13)]}`);
+    } else if (type === 'IDAT') {
+      data.push(body);
+    }
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const pixels = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? pixels[y * stride + x - channels] : 0;
+      const up = y > 0 ? pixels[(y - 1) * stride + x] : 0;
+      const upLeft = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels] : 0;
+      let value = line[x];
+      if (filter === 1) value += left;
+      else if (filter === 2) value += up;
+      else if (filter === 3) value += (left + up) >> 1;
+      else if (filter === 4) {
+        const estimate = left + up - upLeft;
+        const [a, b, c] = [Math.abs(estimate - left), Math.abs(estimate - up), Math.abs(estimate - upLeft)];
+        value += a <= b && a <= c ? left : b <= c ? up : upLeft;
+      }
+      pixels[y * stride + x] = value & 255;
+    }
+  }
+  return { width, height, at: (x, y) => [...pixels.subarray((y * width + x) * channels, (y * width + x) * channels + 3)] };
+}
+
+// The page under the overlay in a colour nothing of the overlay has, and the
+// overlay's surface in another, so each pixel of a frame tells what it shows:
+// the page, the surface, or what the overlay draws on its surface.
+const FILM_PAGE = 'rgb(0 200 0)';
+const FILM_SURFACE = 'rgb(255 0 255)';
+const isPage = ([r, g, b]) => g > 30 && r < 25 && b < 25;
+const isSurface = ([r, g, b]) => r > 200 && b > 200 && g < 60;
+
+// The overlay's opening as the screen shows it: the page's frames, as the
+// browser composites them with the overlay's frame in them, from the press of
+// the shortcut until the box has long been open. The overlay's frame may run
+// on a slower processor, as on a machine busy with other work, which the
+// browser's compositor does not share.
+async function filmOpening(browser, page, { slowdown = 1, film = 3000 } = {}) {
+  const { connection } = current.browser;
+  await page.run((colour) => {
+    const cover = document.createElement('div');
+    cover.style.cssText = `position:fixed;inset:0;z-index:2147483646;background:${colour}`;
+    document.documentElement.append(cover);
+  }, FILM_PAGE);
+  const frames = [];
+  const stopFrames = connection.onEvent((message) => {
+    if (message.method !== 'Page.screencastFrame' || message.sessionId !== page.sessionId) return;
+    frames.push({ data: message.params.data, metadata: message.params.metadata });
+    connection.send('Page.screencastFrameAck', { sessionId: message.params.sessionId }, page.sessionId).catch(() => {});
+  });
+  // The overlay's frame starts held, gets its surface's colour and its
+  // processor's speed, and goes on at once.
+  const stopAttach = connection.onEvent((message) => {
+    if (message.method !== 'Target.attachedToTarget' || message.sessionId !== page.sessionId) return;
+    const { sessionId } = message.params;
+    if (message.params.targetInfo.type !== 'iframe') {
+      connection.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+      return;
+    }
+    stopAttach();
+    (async () => {
+      await connection.send('Page.enable', {}, sessionId).catch(() => {});
+      await connection.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `document.addEventListener('DOMContentLoaded', () => { const style = document.createElement('style'); style.textContent = '#sheet { background: ${FILM_SURFACE} !important; }'; document.head.append(style); });`,
+      }, sessionId).catch(() => {});
+      if (slowdown > 1) await connection.send('Emulation.setCPUThrottlingRate', { rate: slowdown }, sessionId).catch(() => {});
+      await connection.send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+    })();
+  });
+  await connection.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, page.sessionId);
+  await connection.send('Page.startScreencast', { format: 'png', everyNthFrame: 1, maxWidth: 640, maxHeight: 480 }, page.sessionId);
+  // The screencast sends a first frame of the page as it is.
+  await waitFor(() => frames.length > 0);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const pressed = Date.now();
+  pressShortcut(page);
+  await new Promise((resolve) => setTimeout(resolve, film));
+  await connection.send('Page.stopScreencast', {}, page.sessionId);
+  stopFrames();
+  stopAttach();
+  await connection.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, page.sessionId);
+  const frame = await overlayFrame(browser);
+  const box = await frame.run(() => {
+    const { left, right, top, bottom } = document.getElementById('box').getBoundingClientRect();
+    const bar = document.getElementById('bar').getBoundingClientRect();
+    return { left, right, top, bottom, barBottom: bar.bottom };
+  });
+  return { frame, box, pressed, frames: frames.map(({ data, metadata }) => ({ image: decodePng(Buffer.from(data, 'base64')), metadata })) };
+}
+
+// What each frame of a film shows, read off its pixels alone: whether the
+// page is still there around the overlay, where the bar's top edge lies,
+// how far down the surface reaches, and what the overlay draws past it.
+function readFilm({ box, pressed, frames }) {
+  return frames.map(({ image, metadata }) => {
+    const scale = image.width / metadata.deviceWidth;
+    const px = (value) => Math.round(value * scale);
+    const [left, right] = [px(box.left) + 2, px(box.right) - 3];
+    const middle = px((box.left + box.right) / 2);
+    let top = null;
+    for (let y = 0; y < image.height && top === null; y++) if (!isPage(image.at(middle, y))) top = y;
+    let surfaceBottom = null;
+    let contentBottom = null;
+    let outside = 0;
+    for (let y = 0; y < image.height; y++) {
+      let surface = false;
+      let content = false;
+      for (let x = left; x <= right; x += 2) {
+        const pixel = image.at(x, y);
+        if (isSurface(pixel)) surface = true;
+        else if (!isPage(pixel) && pixel[0] > 40) content = true;
+      }
+      if (surface) surfaceBottom = y;
+      if (content) contentBottom = y;
+    }
+    const barBottom = px(box.barBottom);
+    // Content further down than the surface and the bar, beyond the border's
+    // and edges' blending, shows the overlay drawing where it has no surface.
+    if (contentBottom !== null && contentBottom > Math.max(surfaceBottom ?? 0, top === null ? 0 : top + barBottom - px(box.top)) + 4) {
+      outside = contentBottom - Math.max(surfaceBottom ?? 0, barBottom);
+    }
+    return {
+      time: Math.round(metadata.timestamp * 1000 - pressed),
+      page: isPage(image.at(2, image.height - 3)) || isPage(image.at(image.width - 3, image.height - 3)),
+      top,
+      surfaceBottom,
+      contentBottom,
+      outside,
+    };
+  });
+}
+
+function printFilm(name, film) {
+  if (!process.env.ONE_SEARCH_FILM) return;
+  console.log(`# film ${name}`);
+  for (const frame of film) console.log(`#   ${JSON.stringify(frame)}`);
 }
 
 async function pressOverlayShortcut(browser, name, url = pageUrl(name)) {
@@ -698,11 +865,10 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.equal(await shellBar(), null);
   });
 
-  overlayTest('over a page too busy to answer the overlay opens as a tab over its picture, and Escape goes back', async () => {
+  overlayTest('over a page busy for most of a second the overlay opens over the page once it is free, never as a tab', async () => {
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
     await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
-    const [{ id }] = await tabsIn(worker, A);
     await focus(worker, A);
     await waitFor(() => worker.run(async (windowId) => (await chrome.windows.getLastFocused()).id === windowId, A));
     const page = await browser.page(pageUrl('A'));
@@ -717,33 +883,72 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       }, 0);
     });
     pressShortcut(page);
-    const overlayTab = () => worker.run(async (windowId) => (await chrome.tabs.query({ windowId }))
-      .find((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html?mode=tab') && (tab.pendingUrl || tab.url).includes('picture=1'))?.id, A);
-    const plainOverlayTab = () => worker.run(async (windowId) => (await chrome.tabs.query({ windowId }))
-      .some((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html?mode=tab') && !(tab.pendingUrl || tab.url).includes('picture=1')), A);
-    const vivaldi = /vivaldi/i.test(executable ?? '');
-    const opened = await waitFor(async () => (await overlayTab()) || (vivaldi && await plainOverlayTab())).then(() => true, (error) => {
-      if (vivaldi) return false;
-      throw error;
-    });
-    if (!opened || !(await overlayTab())) throw new NoOverlayInPage('Vivaldi gives the extension no access to the page on the CI runner, so the overlay opens as a plain tab or not over the page');
-    // Vivaldi leaves a page that is attached to while it loads unanswered.
-    await waitFor(() => worker.run(async (windowId) => (await chrome.tabs.query({ windowId })).some((tab) => tab.url.includes('/src/overlay.html?mode=tab') && tab.status === 'complete'), A));
-    const overlay = await browser.page((url) => url.includes('/src/overlay.html?mode=tab'));
-    // From its first frame the tab shows the colour the picture averages to,
-    // never its own surface, until the picture is drawn.
-    const tint = await overlay.run(() => new URLSearchParams(location.search).get('tint'));
-    assert.match(tint ?? '', /^#[0-9a-f]{6}$/);
-    assert.equal(await overlay.run(() => getComputedStyle(document.documentElement).getPropertyValue('--tint').trim()), tint);
-    await waitFor(() => overlay.run(() => document.body?.classList.contains('picture') === true));
-    // The page's own code, run once the page is free, opens nothing more.
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    assert.equal(await page.run(() => document.getElementById('one-search-overlay')), null);
-    await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, overlay.sessionId);
-    await waitFor(() => overlay.run(() => document.activeElement?.id === 'query'));
-    await overlay.press('Escape', { wait: false });
-    await waitFor(async () => !(await overlayTab()) && (await tabsIn(worker, A)).find((tab) => tab.active)?.id === id);
+    const overlayTabs = () => worker.run(async (windowId) => (await chrome.tabs.query({ windowId }))
+      .filter((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html')).length, A);
+    // Until the overlay is over the page, and a while after, no tab of it
+    // opens.
+    const end = Date.now() + 2500;
+    let inPage = false;
+    while (Date.now() < end) {
+      if (await overlayTabs() > 0) {
+        const fallback = await worker.run(async () => (await chrome.storage.session.get('overlayFallback')).overlayFallback ?? null);
+        assert.fail(`the overlay opened as a tab: ${JSON.stringify(fallback)}`);
+      }
+      inPage ||= await page.run(() => document.getElementById('one-search-overlay')?.open === true).catch(() => false);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (!inPage && /vivaldi/i.test(executable ?? '')) throw new NoOverlayInPage('Vivaldi gives the extension no access to the page on the CI runner');
+    assert.ok(inPage, 'the overlay never opened over the page');
+    const frame = await overlayFrame(browser);
+    await frame.press('Escape', { wait: false });
+    await waitFor(async () => !(await overlayOpen(browser)));
   });
+
+  // The opening as the screen shows it, frame by frame, judged by its pixels:
+  // the page stays in view around the overlay, the bar appears at once where
+  // it stays, the surface grows down without going back, the overlay never
+  // draws past its surface, and the box is open soon after the press. The
+  // same holds with the overlay's own processor slowed down, as on a busy
+  // machine, since the browser's compositor draws on regardless.
+  for (const slowdown of [1, 4]) {
+    overlayTest(`as the screen shows it, the overlay opens out of its bar at once and never draws past its surface${slowdown > 1 ? `, its processor ${slowdown} times slower` : ''}`, async () => {
+      const { browser, worker } = await open();
+      const A = await createWindow(worker, 'A');
+      await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+      await focus(worker, A);
+      const page = await browser.page(pageUrl('A'));
+      await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+      await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+      const shot = await filmOpening(browser, page, { slowdown });
+      const film = readFilm(shot);
+      printFilm(`slowdown ${slowdown}`, film);
+      if (process.env.ONE_SEARCH_FILM) console.log(`# timings ${JSON.stringify((await worker.run(() => chrome.storage.local.get('overlayTimings'))).overlayTimings)}`);
+      const after = film.filter((frame) => frame.time > 0);
+      assert.ok(after.length > 0, 'the screencast gave no frame after the press');
+      // No frame without the page: no tab, no flash of black or grey.
+      assert.deepEqual(after.filter((frame) => !frame.page).map((frame) => frame.time), []);
+      // Nothing drawn past the surface, in any frame.
+      assert.deepEqual(after.filter((frame) => frame.outside > 0).map(({ time, outside }) => ({ time, outside })), []);
+      const shown = after.filter((frame) => frame.top !== null);
+      assert.ok(shown.length > 0, 'the bar never showed');
+      // The bar appears soon after the press and stays where it appeared.
+      assert.ok(shown[0].time <= 250, `the bar first showed ${shown[0].time} ms after the press`);
+      const tops = [...new Set(shown.map((frame) => frame.top))];
+      assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `the bar's top edge moved: ${tops.join(', ')}`);
+      // The surface grows without going back, in several steps, and the box
+      // is open soon after the press.
+      const bottoms = shown.map((frame) => frame.surfaceBottom).filter((bottom) => bottom !== null);
+      for (let index = 1; index < bottoms.length; index++) assert.ok(bottoms[index] >= bottoms[index - 1] - 1, `the surface went back: ${bottoms.join(', ')}`);
+      const full = Math.max(...bottoms);
+      const opened = shown.find((frame) => frame.surfaceBottom !== null && frame.surfaceBottom >= full - 1);
+      assert.ok(opened.time <= 1000 * slowdown ** 0.5, `the box was open ${opened.time} ms after the press`);
+      // A frame in between: the screencast catches a frame every few
+      // hundredths of a second, so a glide shows in one at least, and a box
+      // that jumps open shows in none.
+      const first = Math.min(...bottoms);
+      assert.ok(bottoms.some((bottom) => bottom > first + 1 && bottom < full - 1), `the surface jumped open: ${bottoms.join(', ')}`);
+    });
+  }
 
   overlayTest('the shortcut opens the overlay over the page without a tab, and Escape closes it', async () => {
     const { worker, browser } = await open();

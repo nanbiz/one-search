@@ -48,12 +48,9 @@ async function openOverlayTab(windowId, open) {
 // Opens the overlay over the page in the tab, centred over the page dimmed and
 // blurred, or closes it where it is open already. Runs in the
 // page, so it is self-contained.
-function toggleInPage(path, query, openOnly = false, deadline = 0, zoom = 1, shortcut = false) {
+function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false) {
   const id = 'one-search-overlay';
   const open = document.getElementById(id);
-  // A page that got to this after the worker stopped waiting for it has had
-  // the overlay opened as a tab instead.
-  if (!open && deadline && Date.now() > deadline) return 'late';
   if (open) {
     if (openOnly) return 'open';
     // A shortcut kept pressed arrives again and again. The overlay closes on
@@ -228,8 +225,10 @@ function toggleInPage(path, query, openOnly = false, deadline = 0, zoom = 1, sho
         show(true);
         frame.focus();
         release();
-        frame.contentWindow.postMessage('one-search:shown', '*');
         if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
+        // The box opens once the screen shows the frame: a frame drawn with it
+        // shown and the one after, so its opening is seen from the start.
+        requestAnimationFrame(() => requestAnimationFrame(() => frame.contentWindow?.postMessage('one-search:shown', '*')));
       });
     }
     if (event.data === 'one-search:hide') {
@@ -302,7 +301,7 @@ export async function replaceNewTab(tab, url, back, { found = false } = {}) {
       const page = await chrome.tabs.get(back);
       if (page.windowId === tab.windowId) {
         const frameQuery = new URLSearchParams({ mode: 'frame', tab: page.id, window: page.windowId }).toString();
-        await chrome.scripting.executeScript({ target: { tabId: page.id }, func: toggleInPage, args: [overlayPath, frameQuery, true, 0, zoomOf(page.id)], injectImmediately: true });
+        await chrome.scripting.executeScript({ target: { tabId: page.id }, func: toggleInPage, args: [overlayPath, frameQuery, true, zoomOf(page.id)], injectImmediately: true });
         await chrome.tabs.update(page.id, { active: true });
         await removeNewTab(tab);
         return;
@@ -367,21 +366,16 @@ async function noteTiming(timing) {
   await chrome.storage.local.set({ overlayTimings: [...overlayTimings, timing].slice(-TIMINGS) });
 }
 
-export function overlayReady(tabId, frameStarted, ready, loaded) {
+// The overlay's own steps, each a time, kept after the press's.
+export function overlayReady(tabId, steps) {
   const timing = opening.get(tabId);
   if (!timing) return;
   opening.delete(tabId);
-  noteTiming({
-    ...timing,
-    frameStarted: Math.round(frameStarted - timing.key),
-    ...(loaded ? { loaded: loaded - timing.key } : {}),
-    ready: ready - timing.key,
-  });
+  const relative = Object.fromEntries(Object.entries(steps ?? {})
+    .filter(([, at]) => Number.isFinite(at))
+    .map(([step, at]) => [step, Math.round(at - timing.key)]));
+  noteTiming({ ...timing, ...relative });
 }
-
-// How long the page has to start drawing the overlay before it opens as a
-// tab instead.
-const PAGE_ANSWER_MS = 150;
 
 function hostnameOf(url) {
   try {
@@ -389,54 +383,6 @@ function hostnameOf(url) {
   } catch {
     return '';
   }
-}
-
-// The overlay as a tab of its own beside the page, showing a picture of the
-// page dimmed and blurred behind it, as the overlay over the page looks.
-function openOverPicture(tab, steps = {}) {
-  return openOverlayTab(tab.windowId, async () => {
-    // The tab opens once the picture is taken or, on a page slow to give
-    // one, after a moment without it; the picture then follows.
-    const capture = chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }).catch(() => null)
-      .then((image) => {
-        steps.captured = Date.now();
-        return image;
-      });
-    const image = await Promise.race([capture, new Promise((resolve) => setTimeout(resolve, CAPTURE_WAIT_MS, null))]);
-    const query = new URLSearchParams({ mode: 'tab', closes: '1', back: tab.id, picture: '1' });
-    const tint = image && await tintOf(image);
-    if (tint) query.set('tint', tint);
-    const keep = (picture) => picture && chrome.storage.session.set({ overlayPicture: { tabId: tab.id, image: picture } }).catch(() => {});
-    if (image) await keep(image);
-    else capture.then(keep);
-    const created = await chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, active: true, url: overlayTabUrl(query) }).catch(() => null);
-    steps.tabCreated = Date.now();
-    return created;
-  }).then((created) => created?.id);
-}
-
-// How long the tab over a picture waits for the picture before it opens.
-const CAPTURE_WAIT_MS = 300;
-
-// The colour the picture averages to, dimmed as the overlay dims the page,
-// which the tab shows from its first frame until the picture is drawn.
-async function tintOf(image) {
-  try {
-    const bitmap = await createImageBitmap(await (await fetch(image)).blob(), { resizeWidth: 1, resizeHeight: 1, resizeQuality: 'low' });
-    const canvas = new OffscreenCanvas(1, 1);
-    const context = canvas.getContext('2d');
-    context.drawImage(bitmap, 0, 0);
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return `#${[r, g, b].map((value) => Math.round(value * 0.55).toString(16).padStart(2, '0')).join('')}`;
-  } catch {
-    return null;
-  }
-}
-
-// Closes the overlay over a page the way its own close does. Runs in the
-// page.
-function closeInPage() {
-  document.getElementById('one-search-overlay')?.dispatchEvent(new Event('close'));
 }
 
 // How much each tab's page is zoomed beyond the browser's default, as last
@@ -460,17 +406,12 @@ chrome.tabs.query({ active: true }).then((tabs) => tabs.forEach((tab) => readZoo
 chrome.tabs.onRemoved.addListener((tabId) => zooms.delete(tabId));
 const zoomOf = (tabId) => zooms.get(tabId) ?? 1;
 
-// A shortcut kept pressed arrives every few hundredths of a second, after a
-// first pause that a press of its own can have too.
+// A shortcut kept pressed arrives every few hundredths of a second.
 const REPEAT_MS = 120;
-const FIRST_REPEAT_MS = 1200;
-let shortcutTab = null;
 
 export async function toggleOverlay(tab, { shortcut = false } = {}) {
   const sincePress = Date.now() - overlayCommandAt;
-  const repeated = shortcut && tab && shortcutTab === tab.id && sincePress < FIRST_REPEAT_MS;
   overlayCommandAt = Date.now();
-  shortcutTab = tab?.id;
   if (shortcut && sincePress < REPEAT_MS) return;
   // A New Tab page being turned into the overlay gets it that way; no
   // extension may draw on it, so a second overlay would open beside that one.
@@ -478,41 +419,10 @@ export async function toggleOverlay(tab, { shortcut = false } = {}) {
   try {
     const query = new URLSearchParams({ mode: 'frame', tab: tab.id, window: tab.windowId }).toString();
     const key = overlayCommandAt;
-    // A page busy with its own work, a video stuttering say, runs the code
-    // that draws the overlay only once it gets to it; past a moment the
-    // overlay opens as a tab over a picture of the page instead. In full
-    // screen it waits, as a tab would end the full screen.
-    const window = await chrome.windows.get(tab.windowId).catch(() => null);
-    const zoom = zoomOf(tab.id);
-    const deadline = window?.state === 'fullscreen' ? 0 : Date.now() + PAGE_ANSWER_MS;
-    const injection = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, deadline, zoom, shortcut], injectImmediately: true });
-    const answer = await (deadline
-      ? Promise.race([injection, new Promise((resolve) => setTimeout(resolve, PAGE_ANSWER_MS, 'late'))])
-      : injection);
-    const [{ result } = {}] = answer === 'late' ? [{ result: 'late' }] : answer;
-    // A page busy opening the overlay for the press before answers a
-    // repetition of it late; the overlay is on its way there.
-    if (result === 'late' && repeated) return;
-    if (result === 'late') {
-      // How long each step of the way round the page took, after the press.
-      const steps = {};
-      const overlayTab = await openOverPicture(tab, steps);
-      const late = { at: new Date(key).toISOString(), site: hostnameOf(tab.url), workerAge: key - workerStarted, late: true, captured: steps.captured - key, tabCreated: steps.tabCreated - key };
-      const pageAnswered = injection.then(() => Date.now() - key, () => null);
-      Promise.race([pageAnswered, new Promise((resolve) => setTimeout(resolve, 10_000, null))])
-        .then((answered) => noteTiming({ ...late, pageAnswered: answered }));
-      // The page may still have got to it in time while its answer was on
-      // its way: an overlay it opened goes, as the tab has it now, and a
-      // press that closed its overlay takes the tab with it.
-      injection.then(([{ result: late } = {}]) => {
-        if (late?.opened) {
-          chrome.scripting.executeScript({ target: { tabId: tab.id }, func: closeInPage }).catch(() => {});
-        } else if (late === 'closed' && overlayTab) {
-          chrome.tabs.remove(overlayTab).catch(() => {});
-        }
-      }, () => {});
-      return;
-    }
+    // A page busy with its own work runs the code that draws the overlay once
+    // it gets to it, which no extension can bring forward; the overlay then
+    // appears over the page as soon as the page lets it.
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut], injectImmediately: true });
     if (result?.opened) {
       const site = hostnameOf(tab.url);
       opening.set(tab.id, { at: new Date(key).toISOString(), site, loading: tab.status === 'loading', readyState: result.readyState, workerAge: key - workerStarted, pageRan: result.opened - key, injected: Date.now() - key, key });

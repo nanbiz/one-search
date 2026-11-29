@@ -64,20 +64,29 @@ body.tab #box {
   display: none;
 }
 
-/* The box's surface, border and shadow are a layer of their own behind its
-   content, laid over the box, so a change of the box's size animates on this
-   layer alone. */
-#sheet {
+/* The box's surface and border are a layer of their own behind its content,
+   and its shadow another behind that, so a change of the box's size animates
+   on these layers alone, clipped and scaled by the compositor in step with
+   the box's own clip, however busy the overlay's page is meanwhile. */
+#sheet,
+#shade {
   position: fixed;
   z-index: 0;
   box-sizing: border-box;
-  background: var(--surface);
-  border: 1px solid var(--line);
   border-radius: 15px;
-  box-shadow: var(--shadow);
   pointer-events: none;
   contain: strict;
+}
+
+#sheet {
+  background: var(--surface);
+  border: 1px solid var(--line);
   transition: box-shadow 180ms, border-color 180ms;
+}
+
+#shade {
+  box-shadow: var(--shadow);
+  transform-origin: 0 0;
 }
 
 #bar {
@@ -311,7 +320,7 @@ body.tab #box {
 /* Number mode: typing is off, so the field goes and the box takes the
    accent ring; the tabs run down in as many columns as they need. */
 body.numbers #sheet {
-  box-shadow: 0 0 0 2px var(--selected), var(--shadow);
+  box-shadow: 0 0 0 2px var(--selected);
   border-color: var(--selected);
 }
 
@@ -404,22 +413,3 @@ body.numbers #sheet {
   height: 16px;
 }
 
-/* The overlay opened as a tab for a busy page: the page's picture behind
-   the box, dimmed and blurred as the overlay over the page shows it. */
-/* Until the picture is drawn, the colour it averages to. */
-html.picture-tab,
-html.picture-tab body.tab:not(.picture) {
-  background: var(--tint, #000);
-}
-
-body.tab.picture {
-  background: #000 var(--picture) center top / 100% auto no-repeat;
-}
-
-body.tab.picture::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  background: rgb(0 0 0 / 0.45);
-  backdrop-filter: blur(3px);
-}
