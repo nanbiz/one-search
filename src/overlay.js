@@ -6,6 +6,10 @@ import { isCtrlT, overlayShortcut } from './shortcut.js';
 // When this script began, for the opening's timings.
 const scriptRan = Date.now();
 
+// The worker reloads into a newer build of the extension only while no
+// overlay holds this connection.
+chrome.runtime.connect({ name: 'overlay' });
+
 // The overlay opened instead of a new tab: type an address, a search or the
 // name of an action, or pick one of the open tabs, and only then does
 // a tab open. It runs over a page (frame) or as a tab of its own (tab).

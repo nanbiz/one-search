@@ -151,13 +151,22 @@ chrome.alarms.onAlarm.addListener(() => reloadIntoNewerBuild());
 // the extension does. The worker reads the version on disk when it starts
 // and with every alarm, and reloads into a newer build once no overlay is
 // open, so nothing typed in one is lost.
+// Each open overlay holds a connection to the worker, which every browser
+// reports, overlays drawn in pages included.
 const runningVersion = chrome.runtime.getManifest().version;
+const openOverlays = new Set();
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'overlay') return;
+  openOverlays.add(port);
+  port.onDisconnect.addListener(() => {
+    openOverlays.delete(port);
+    if (openOverlays.size === 0) reloadIntoNewerBuild();
+  });
+});
 async function reloadIntoNewerBuild() {
   const onDisk = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })
     .then((response) => response.json()).then(({ version }) => version, () => null);
-  if (!onDisk || onDisk === runningVersion) return;
-  const open = await chrome.runtime.getContexts({}).catch(() => []);
-  if (open.some((context) => context.documentUrl?.includes('/src/overlay.html'))) return;
+  if (!onDisk || onDisk === runningVersion || openOverlays.size > 0) return;
   chrome.runtime.reload();
 }
 reloadIntoNewerBuild();
