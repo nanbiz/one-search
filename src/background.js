@@ -143,7 +143,24 @@ chrome.windows.onCreated.addListener(() => promptSetup(), normalWindows);
 // often as the browser allows keeps it running, so the overlay opens without
 // that start.
 chrome.alarms.create('keep-warm', { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(() => {});
+chrome.alarms.onAlarm.addListener(() => reloadIntoNewerBuild());
+
+// A browser that loads the extension unpacked from a folder reads the files in
+// it once, at its start or a reload, and keeps running them while the system
+// writes a newer build into that folder, as one whose configuration installs
+// the extension does. The worker reads the version on disk when it starts
+// and with every alarm, and reloads into a newer build once no overlay is
+// open, so nothing typed in one is lost.
+const runningVersion = chrome.runtime.getManifest().version;
+async function reloadIntoNewerBuild() {
+  const onDisk = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })
+    .then((response) => response.json()).then(({ version }) => version, () => null);
+  if (!onDisk || onDisk === runningVersion) return;
+  const open = await chrome.runtime.getContexts({}).catch(() => []);
+  if (open.some((context) => context.documentUrl?.includes('/src/overlay.html'))) return;
+  chrome.runtime.reload();
+}
+reloadIntoNewerBuild();
 
 // Versions up to 1.1.14 kept a list of pinned tabs and a log about it.
 chrome.storage.local.remove(['pins', 'trace']).catch(() => {});

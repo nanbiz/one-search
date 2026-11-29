@@ -1442,6 +1442,39 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     });
   });
 
+  // The folder the browser loads the extension from gets a newer build, its
+  // worker under a new name as the release zip names it, while the browser
+  // runs: the extension reloads into it, though not while an overlay is open.
+  test('a newer build written into the extension\'s folder takes over once no overlay is open', async () => {
+    const copy = await mkdtemp(join(tmpdir(), 'one-search-update-'));
+    try {
+      await cp(extensionPath, copy, { recursive: true, filter: (path) => !/\/(node_modules|dist|\.git)(\/|$)/.test(path) });
+      const { worker, browser } = await open({ extension: copy });
+      const before = await worker.run(() => chrome.runtime.getManifest().version);
+      await createWindow(worker, 'A');
+      const frame = await pressOverlayShortcut(browser, 'A');
+      const manifest = JSON.parse(await readFile(join(copy, 'manifest.json'), 'utf8'));
+      const next = `${before}.1`;
+      await writeFile(join(copy, 'src', 'background-next.js'), `${await readFile(join(copy, manifest.background.service_worker), 'utf8')}\nglobalThis.oneSearchBuild = 'next';\n`);
+      await writeFile(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, version: next, background: { ...manifest.background, service_worker: 'src/background-next.js' } }));
+      // With the overlay open the running build stays.
+      await worker.run(() => chrome.alarms.onAlarm.dispatch({ name: 'keep-warm' }));
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      assert.equal(await worker.run(() => chrome.runtime.getManifest().version), before);
+      await frame.press('Escape', { wait: false });
+      await waitFor(async () => !(await overlayOpen(browser)));
+      await worker.run(() => chrome.alarms.onAlarm.dispatch({ name: 'keep-warm' })).catch(() => {});
+      const reloaded = await waitFor(async () => {
+        const target = (await browser.targets()).find((info) => info.type === 'service_worker' && info.url.endsWith('/src/background-next.js'));
+        return target && browser.attach(target.targetId);
+      });
+      await waitFor(() => reloaded.run(() => globalThis.oneSearchBuild === 'next' && chrome.runtime.getManifest().version)
+        .then((version) => version === next, () => false));
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
+  });
+
   overlayTest('with history allowed, a typed site comes first and visited pages after the tabs', async () => {
     // A copy that asks for history and bookmarks up front, which an unpacked
     // extension is granted without the dialog the overlay's Include opens.
