@@ -817,6 +817,12 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const page = await browser.page(pageUrl('A'));
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+    // Which keys reach the page, for telling a key lost on its way from a
+    // bar that did not show it.
+    await page.run(() => {
+      globalThis.keysSeen = [];
+      window.addEventListener('keydown', (event) => globalThis.keysSeen.push(event.key), true);
+    });
     const paused = await shortcutWithFrameHeld(page);
     if (!paused) return context.skip('the shortcut gave no access to the page this time');
     for (const letter of 'gh') {
@@ -849,6 +855,13 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const early = await waitFor(async () => {
       const bar = await shellBar();
       return bar?.text === 'gh' ? bar : null;
+    }).catch(async (error) => {
+      const seen = await page.run(() => ({
+        keys: globalThis.keysSeen,
+        focused: [document.hasFocus(), document.activeElement?.tagName, document.activeElement?.id],
+        open: document.getElementById('one-search-overlay')?.open,
+      }));
+      throw new Error(`${error.message}\nbar: ${JSON.stringify(await shellBar())}, page: ${JSON.stringify(seen)}`);
     });
     assert.equal(await page.run(() => document.getElementById('one-search-overlay').dataset.ready), undefined);
     await current.browser.connection.send('Runtime.runIfWaitingForDebugger', {}, paused);
@@ -1445,7 +1458,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
   // The folder the browser loads the extension from gets a newer build, its
   // worker under a new name as the release zip names it, while the browser
   // runs: the extension reloads into it, though not while an overlay is open.
-  test('a newer build written into the extension\'s folder takes over once no overlay is open', async () => {
+  overlayTest('a newer build written into the extension\'s folder takes over once no overlay is open', async () => {
     const copy = await mkdtemp(join(tmpdir(), 'one-search-update-'));
     try {
       await cp(extensionPath, copy, { recursive: true, filter: (path) => !/\/(node_modules|dist|\.git)(\/|$)/.test(path) });
