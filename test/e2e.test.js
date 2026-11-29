@@ -1421,6 +1421,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const frame = await pressOverlayShortcut(browser, 'A');
     await waitFor(() => frame.run(() => document.activeElement?.id === 'query'));
     await waitFor(() => page.run(() => document.getElementById('one-search-overlay')?.dataset.ready === '1'));
+    const escape = await page.run(() => document.getElementById('one-search-overlay')?.dataset.escape ?? 'not settled');
     // The overlay is drawn over the player, not under it.
     assert.equal(await page.run(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#one-search-overlay') !== null), true);
     // The key goes in through the page, the way the keyboard sends it. In
@@ -1431,7 +1432,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     // Brave and Vivaldi take Escape to leave full screen whatever the page
     // holds; the overlay goes with it.
     if (/brave|vivaldi/i.test(executable ?? '')) return;
-    assert.equal(await page.run(() => document.fullscreenElement !== null), true);
+    assert.equal(await page.run(() => document.fullscreenElement !== null), true, `the page left full screen; Escape when the overlay was ready: ${escape}`);
     assert.equal(await page.run(() => document.hasFocus()), true);
     // With the overlay gone Escape is the browser's again, once the keyboard
     // the overlay held is let go as the first Escape's key comes up.

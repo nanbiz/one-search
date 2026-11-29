@@ -176,8 +176,12 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false)
   const escapeHeld = document.fullscreenElement && navigator.keyboard
     ? Promise.race([
       navigator.keyboard.lock(['Escape']).then(() => {
+        dialog.dataset.escape = 'held';
         if (!frame.isConnected) navigator.keyboard.unlock();
-      }, () => {}),
+      }, (error) => {
+        // Kept for finding out why Escape left full screen where it did.
+        dialog.dataset.escape = `refused: ${error?.message ?? error}`;
+      }),
       new Promise((resolve) => setTimeout(resolve, 200)),
     ])
     : Promise.resolve();
