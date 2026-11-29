@@ -406,6 +406,12 @@ body.numbers #sheet {
 
 /* The overlay opened as a tab for a busy page: the page's picture behind
    the box, dimmed and blurred as the overlay over the page shows it. */
+/* Until the picture is drawn, the colour it averages to. */
+html.picture-tab,
+html.picture-tab body.tab:not(.picture) {
+  background: var(--tint, #000);
+}
+
 body.tab.picture {
   background: #000 var(--picture) center top / 100% auto no-repeat;
 }

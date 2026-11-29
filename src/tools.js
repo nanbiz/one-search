@@ -393,13 +393,44 @@ function hostnameOf(url) {
 
 // The overlay as a tab of its own beside the page, showing a picture of the
 // page dimmed and blurred behind it, as the overlay over the page looks.
-function openOverPicture(tab) {
+function openOverPicture(tab, steps = {}) {
   return openOverlayTab(tab.windowId, async () => {
-    const image = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }).catch(() => null);
-    if (image) await chrome.storage.session.set({ overlayPicture: { tabId: tab.id, image } }).catch(() => {});
+    // The tab opens once the picture is taken or, on a page slow to give
+    // one, after a moment without it; the picture then follows.
+    const capture = chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 70 }).catch(() => null)
+      .then((image) => {
+        steps.captured = Date.now();
+        return image;
+      });
+    const image = await Promise.race([capture, new Promise((resolve) => setTimeout(resolve, CAPTURE_WAIT_MS, null))]);
     const query = new URLSearchParams({ mode: 'tab', closes: '1', back: tab.id, picture: '1' });
-    return chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, active: true, url: overlayTabUrl(query) }).catch(() => null);
+    const tint = image && await tintOf(image);
+    if (tint) query.set('tint', tint);
+    const keep = (picture) => picture && chrome.storage.session.set({ overlayPicture: { tabId: tab.id, image: picture } }).catch(() => {});
+    if (image) await keep(image);
+    else capture.then(keep);
+    const created = await chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, active: true, url: overlayTabUrl(query) }).catch(() => null);
+    steps.tabCreated = Date.now();
+    return created;
   }).then((created) => created?.id);
+}
+
+// How long the tab over a picture waits for the picture before it opens.
+const CAPTURE_WAIT_MS = 300;
+
+// The colour the picture averages to, dimmed as the overlay dims the page,
+// which the tab shows from its first frame until the picture is drawn.
+async function tintOf(image) {
+  try {
+    const bitmap = await createImageBitmap(await (await fetch(image)).blob(), { resizeWidth: 1, resizeHeight: 1, resizeQuality: 'low' });
+    const canvas = new OffscreenCanvas(1, 1);
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+    return `#${[r, g, b].map((value) => Math.round(value * 0.55).toString(16).padStart(2, '0')).join('')}`;
+  } catch {
+    return null;
+  }
 }
 
 // Closes the overlay over a page the way its own close does. Runs in the
@@ -463,8 +494,13 @@ export async function toggleOverlay(tab, { shortcut = false } = {}) {
     // repetition of it late; the overlay is on its way there.
     if (result === 'late' && repeated) return;
     if (result === 'late') {
-      noteTiming({ at: new Date(key).toISOString(), site: hostnameOf(tab.url), workerAge: key - workerStarted, late: true });
-      const overlayTab = await openOverPicture(tab);
+      // How long each step of the way round the page took, after the press.
+      const steps = {};
+      const overlayTab = await openOverPicture(tab, steps);
+      const late = { at: new Date(key).toISOString(), site: hostnameOf(tab.url), workerAge: key - workerStarted, late: true, captured: steps.captured - key, tabCreated: steps.tabCreated - key };
+      const pageAnswered = injection.then(() => Date.now() - key, () => null);
+      Promise.race([pageAnswered, new Promise((resolve) => setTimeout(resolve, 10_000, null))])
+        .then((answered) => noteTiming({ ...late, pageAnswered: answered }));
       // The page may still have got to it in time while its answer was on
       // its way: an overlay it opened goes, as the tab has it now, and a
       // press that closed its overlay takes the tab with it.

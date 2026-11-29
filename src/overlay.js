@@ -248,19 +248,73 @@ function siteSearchItems(text) {
 
 // An icon element that falls back to the browser's own copy of the site's
 // icon where the site does not let other pages load it.
+// Site icons are kept as data for the browser session, by site, so an overlay
+// draws them with its first rows rather than waiting for each to load. Each
+// shown icon is also loaded anew and replaces the kept one where it changed.
+const KEPT_ICONS = 300;
+let keptIcons = {};
+let keepingIcons = null;
+
+function iconKey(url) {
+  try {
+    const { protocol, host } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+function keepIcon(key, data) {
+  if (keptIcons[key] === data) return;
+  keptIcons[key] = data;
+  // One write gathers the icons that load together, merged with what other
+  // overlays kept meanwhile.
+  keepingIcons ??= setTimeout(async () => {
+    keepingIcons = null;
+    const { icons = {} } = await chrome.storage.session.get('icons').catch(() => ({}));
+    const merged = Object.entries({ ...icons, ...keptIcons }).slice(-KEPT_ICONS);
+    keptIcons = Object.fromEntries(merged);
+    await chrome.storage.session.set({ icons: keptIcons }).catch(() => {});
+  }, 500);
+}
+
+// The icon as a data address, read off the image the browser loaded.
+function iconData(image) {
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth || 32;
+  canvas.height = image.naturalHeight || 32;
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
 function iconImage(url, favIconUrl) {
   const icon = document.createElement('img');
   icon.alt = '';
-  icon.src = iconFor(url, favIconUrl);
-  icon.addEventListener('error', () => {
-    const stored = iconFor(url, null);
-    if (icon.src !== stored) icon.src = stored;
+  icon.decoding = 'sync';
+  if (favIconUrl?.startsWith('data:')) {
+    icon.src = favIconUrl;
+    return icon;
+  }
+  const key = iconKey(url);
+  const fresh = iconFor(url);
+  if (!key) {
+    icon.src = fresh;
+    return icon;
+  }
+  icon.src = keptIcons[key] ?? fresh;
+  const loading = keptIcons[key] ? new Image() : icon;
+  if (loading !== icon) loading.src = fresh;
+  loading.addEventListener('load', () => {
+    const data = iconData(loading);
+    keepIcon(key, data);
+    if (loading !== icon && icon.src !== data) icon.src = data;
   }, { once: true });
   return icon;
 }
 
-function iconFor(url, favIconUrl) {
-  if (favIconUrl && !favIconUrl.startsWith('chrome://')) return favIconUrl;
+// The browser's own icon for the page, which it keeps for every page it has
+// shown and serves from the extension's origin.
+function iconFor(url) {
   return chrome.runtime.getURL(`/_favicon/?${new URLSearchParams({ pageUrl: url, size: 32 })}`);
 }
 
@@ -416,13 +470,21 @@ function actionItems(text) {
     .map((action) => ({ title: action.label, icon: action.icon, kind: 'Action', pick: () => action.run(target) }));
   const pages = browserPages()
     .map((page) => ({ title: page.label, icon: page.icon, site: page.address, kind: page.kind, pick: () => openAddress(page.address) }));
+  const typedLower = text.trim().toLowerCase();
   return [...actions, ...pages]
     .map((item) => ({ item, score: matchScore(text, item.title) }))
     .filter(({ score }) => score !== null
       && (score >= ACTION_STRONG_SCORE || (text.trim().length >= ACTION_MIN_QUERY && score > ACTION_MIN_SCORE)))
     .sort((a, b) => b.score - a.score)
     .slice(0, MAX_ACTIONS)
-    .map(({ item }) => ({ ...item, glyph: true }));
+    // Each typed word starting a word of its name, an action is what was
+    // meant and comes first; met only letter by letter ("series" in Search
+    // Engines), it comes after the sites and the search.
+    .map(({ item, score }) => {
+      const words = item.title.toLowerCase().split(/\s+/);
+      const named = score >= ACTION_STRONG_SCORE || typedLower.split(/\s+/).every((typedWord) => words.some((word) => word.startsWith(typedWord)));
+      return { ...item, glyph: true, named };
+    });
 }
 
 function results(text) {
@@ -438,11 +500,13 @@ function results(text) {
   // to photos.google.com); otherwise a typed address opens as it is.
   const typedLower = text.trim().toLowerCase();
   const siteAhead = sites.some((site) => site.title.startsWith(typedLower) && site.title !== typedLower);
+  const actions = actionItems(text);
   return [
-    ...actionItems(text),
+    ...actions.filter((item) => item.named),
     ...(!address || siteAhead ? sites : []),
     ...first,
     ...(address && !siteAhead ? sites : []),
+    ...actions.filter((item) => !item.named),
     ...tabItems(text),
     ...pages,
     ...(address ? [searchItem] : []),
@@ -566,6 +630,7 @@ function render() {
     element.addEventListener('click', () => pick(index));
     resultsList.append(element);
   });
+  for (const element of resultsList.children) fadeInAsOpening(element);
   resultsList.querySelector('.selected')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   showMore();
 }
@@ -752,11 +817,35 @@ function rowPlaces() {
   return new Map([...resultsList.querySelectorAll('.row[data-key]')].map((row) => [row.dataset.key, row.getBoundingClientRect()]));
 }
 
-// How the box's first rows appear as it opens out of its bar: cut by the
-// growing edge, fading out towards it, each fading in as the edge reaches
-// it, or all fading in once the box has opened. Four ways to try side by
-// side on real pages; the try-open page picks one.
-let openStyle = 'clip';
+// The box's opening out of its bar: the surface's animation, where the box's
+// top lies, how tall it began and how much it grows.
+let openingRun = null;
+
+// A row or offer fades in as the growing edge reaches it. One a redraw puts
+// in while the box still opens fades in from where the opening has got to,
+// so no row shows ahead of the edge.
+function fadeInAsOpening(element) {
+  if (!openingRun || openingRun.surface.playState === 'finished') return;
+  const elapsed = openingRun.surface.currentTime ?? 0;
+  const reach = Math.min(Math.max((element.getBoundingClientRect().bottom - openingRun.top - openingRun.start) / openingRun.growth, 0), 1);
+  element.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }],
+    { duration: 150, delay: GLIDE.duration * glideTimeAt(reach) - elapsed, easing: 'ease-out', fill: 'backwards' });
+}
+
+// The share of the glide's time after which its easing has come this share
+// of the way, read off its curve.
+function glideTimeAt(progress) {
+  const [x1, y1, x2, y2] = [0.2, 0.8, 0.2, 1];
+  const at = (a, b, t) => 3 * a * t * (1 - t) ** 2 + 3 * b * t ** 2 * (1 - t) + t ** 3;
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 24; step++) {
+    const middle = (low + high) / 2;
+    if (at(y1, y2, middle) < progress) low = middle;
+    else high = middle;
+  }
+  return at(x1, x2, high);
+}
 
 function glide(change, { opening = false } = {}) {
   const before = box.getBoundingClientRect();
@@ -765,35 +854,22 @@ function glide(change, { opening = false } = {}) {
   placeSheet();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const after = box.getBoundingClientRect();
-  const style = opening ? openStyle : 'clip';
   if (after.width > 0 && after.height > 0 && (before.width !== after.width || before.height !== after.height || before.top !== after.top)) {
     const place = ({ left, top, width, height }) => ({ left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-    sheet.animate([place(before), place(after)], GLIDE);
+    const surface = sheet.animate([place(before), place(after)], GLIDE);
+    if (opening) openingRun = { surface, top: after.top, start: before.height, growth: Math.max(after.height - before.height, 1) };
     // What the box holds already lies at its new size; it shows only as far
     // as the surface has grown.
     const radius = getComputedStyle(sheet).borderRadius;
     const inset = `inset(${before.top - after.top}px ${after.right - before.right}px ${after.bottom - before.bottom}px ${before.left - after.left}px round ${radius})`;
-    const clip = [{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }];
-    if (style === 'soft') {
-      const feather = 26;
-      Object.assign(box.style, { maskImage: `linear-gradient(#000 calc(100% - ${feather}px), transparent)`, maskRepeat: 'no-repeat' });
-      box.animate([{ ...clip[0], maskSize: `100% ${before.height}px` }, { ...clip[1], maskSize: `100% ${after.height + feather}px` }], GLIDE)
-        .finished.catch(() => {}).finally(() => Object.assign(box.style, { maskImage: '', maskRepeat: '' }));
-    } else {
-      box.animate(clip, GLIDE);
-    }
+    box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
   }
-  const growth = Math.max(after.height - before.height, 1);
+  // As the box opens out of its bar, each row and offer fades in as the
+  // growing edge reaches it, so none sits against the edge; what a later
+  // change adds fades in where it is.
   const appearing = (element) => {
-    if (style === 'follow') {
-      const reach = Math.min(Math.max((element.getBoundingClientRect().top - after.top - before.height) / growth, 0), 1);
-      element.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }],
-        { duration: 150, delay: GLIDE.duration * 0.55 * reach, easing: 'ease-out', fill: 'backwards' });
-    } else if (style === 'after') {
-      element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 130, delay: GLIDE.duration - 40, easing: 'ease-out', fill: 'backwards' });
-    } else {
-      element.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
-    }
+    if (opening) fadeInAsOpening(element);
+    else element.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
   };
   for (const row of resultsList.querySelectorAll('.row')) {
     const was = rows.get(row.dataset.key);
@@ -806,7 +882,7 @@ function glide(change, { opening = false } = {}) {
       row.animate([{ transform: `translate(${was.left - now.left}px, ${was.top - now.top}px)` }, { transform: 'none' }], GLIDE);
     }
   }
-  if (opening && (style === 'follow' || style === 'after')) {
+  if (opening) {
     for (const offer of box.querySelectorAll('.offer:not([hidden])')) appearing(offer);
   }
 }
@@ -1073,33 +1149,44 @@ document.getElementById('history-dismiss').addEventListener('click', async () =>
   await chrome.storage.local.set({ historyDismissed: true });
 });
 
+// Draws the busy page's picture behind the box, once it is the picture of
+// the tab this overlay stands for.
+function showPicture(picture) {
+  if (!picture || picture.tabId !== Number(params.get('back'))) return false;
+  document.body.classList.add('picture');
+  document.body.style.setProperty('--picture', `url("${picture.image}")`);
+  chrome.storage.session.remove('overlayPicture').catch(() => {});
+  return true;
+}
+
 async function start() {
   const offered = Promise.all([offerSetup(), offerHistory(), offerPages()]).catch(() => {});
   // Everything the first picture needs is read at once.
   let self;
   let dismissals;
   let kept;
-  [self, tabs, filesAllowed, dismissals, { overlayQuery: kept }] = await Promise.all([
+  [self, tabs, filesAllowed, dismissals, { overlayQuery: kept, icons: keptIcons = {} }] = await Promise.all([
     mode === 'tab' ? chrome.tabs.getCurrent() : null,
     chrome.tabs.query({ windowType: 'normal' }),
     chrome.extension.isAllowedFileSchemeAccess(),
-    chrome.storage.local.get(['filesDismissed', 'openStyle']),
-    chrome.storage.session.get('overlayQuery'),
+    chrome.storage.local.get('filesDismissed'),
+    chrome.storage.session.get(['overlayQuery', 'icons']),
     params.get('picture') === '1' ? chrome.storage.session.get('overlayPicture') : {},
   ]).then((read) => {
     // Opened as a tab because the page was busy: the page's picture, dimmed
     // and blurred, stands behind the box as the page itself would.
     const { overlayPicture } = read.pop();
-    if (overlayPicture && overlayPicture.tabId === Number(params.get('back'))) {
-      document.body.classList.add('picture');
-      document.body.style.setProperty('--picture', `url("${overlayPicture.image}")`);
-      chrome.storage.session.remove('overlayPicture').catch(() => {});
+    if (!showPicture(overlayPicture) && params.get('picture') === '1') {
+      // A page slow to give its picture sends it after the tab opened.
+      const onPicture = (changes, area) => {
+        if (area === 'session' && showPicture(changes.overlayPicture?.newValue)) chrome.storage.onChanged.removeListener(onPicture);
+      };
+      chrome.storage.onChanged.addListener(onPicture);
     }
     return read;
   });
   const loaded = Date.now();
   filesDismissed = dismissals.filesDismissed === true;
-  openStyle = dismissals.openStyle ?? openStyle;
   onFilePage = isFileAddress(tabs.find((tab) => tab.id === Number(params.get('back')))?.url ?? '');
   target = self ?? tabs.find((tab) => tab.id === Number(params.get('tab')));
   if (!target) {
@@ -1114,7 +1201,16 @@ async function start() {
   // The box opens out from its bar, with the rows and offers in one go. Over
   // a page the bar the page drew stays until the page shows this frame,
   // which then has only its bar drawn, so the box opens once it can be seen.
-  await offered;
+  // The window's tabs' kept icons are decoded before the box opens, so its
+  // first rows show with them.
+  const iconsDecoded = Promise.all(tabs.filter((tab) => tab.windowId === target.windowId).map((tab) => {
+    const data = keptIcons[iconKey(tab.pendingUrl || tab.url || '')];
+    if (!data) return null;
+    const image = new Image();
+    image.src = data;
+    return image.decode().catch(() => {});
+  }));
+  await Promise.all([offered, Promise.race([iconsDecoded, new Promise((resolve) => setTimeout(resolve, 60))])]);
   const openBox = () => glide(() => {
     box.classList.remove('opening');
     render();

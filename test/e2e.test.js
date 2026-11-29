@@ -347,6 +347,41 @@ async function shortcutWithFrameHeld(page) {
   return paused;
 }
 
+// The overlay's opening, frame by frame: its animations run at a tenth of
+// their speed, so however fast the machine and whatever redraws the list
+// meanwhile, the panel's surface, every row and offer (place, opacity, icon)
+// are measured many times along the way, each at the time the surface's own
+// animation has reached.
+async function openingTimeline(browser, page, until) {
+  const { connection } = current.browser;
+  const paused = await shortcutWithFrameHeld(page);
+  if (!paused) return null;
+  await connection.send('Animation.enable', {}, paused);
+  await connection.send('Animation.setPlaybackRate', { playbackRate: 0.1 }, paused);
+  await connection.send('Runtime.runIfWaitingForDebugger', {}, paused);
+  const frame = await overlayFrame(browser);
+  const samples = [];
+  for (;;) {
+    const sample = await frame.run(() => {
+      const surface = document.getElementById('sheet');
+      // The opening's animations started together; the one running longest
+      // tells how far it has got.
+      const times = document.getAnimations().map((animation) => animation.currentTime).filter((time) => time !== null);
+      const parts = [...document.querySelectorAll('#results .row, .offer:not([hidden])')].map((element) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        const icon = element.querySelector('img');
+        return { top, bottom, opacity: Number(getComputedStyle(element).opacity), icon: icon ? icon.complete && icon.naturalWidth > 0 : null };
+      });
+      return { time: times.length ? Math.round(Math.max(...times)) : null, sheetBottom: surface.getBoundingClientRect().bottom, parts };
+    });
+    samples.push(sample);
+    // Once every animation has ended the box is open.
+    if (sample.time === null || sample.time >= until) break;
+  }
+  await connection.send('Animation.setPlaybackRate', { playbackRate: 1 }, paused);
+  return { frame, samples };
+}
+
 async function pressOverlayShortcut(browser, name, url = pageUrl(name)) {
   // The shortcut acts on the selected tab of the window focused last.
   // A page still loading replaces the document the overlay is drawn into.
@@ -474,6 +509,35 @@ test('the bar drawn in the page has the icon of the overlay that takes its place
 });
 
 describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
+  overlayTest('as the box opens out of its bar nothing shows past its growing surface, and it is open with its icons within a third of a second', async (context) => {
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    await openTab(worker, A, 'B', { active: false });
+    await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+    await focus(worker, A);
+    await waitFor(() => worker.run(async (id) => (await chrome.windows.getLastFocused()).id === id, A));
+    const page = await browser.page(pageUrl('A'));
+    const timeline = await openingTimeline(browser, page, 400);
+    if (!timeline) return context.skip('the shortcut gave no access to the page this time');
+    const { samples } = timeline;
+    const table = samples.map(({ time, sheetBottom, parts }) => `${String(time ?? 'end').padStart(3)} ms  edge ${sheetBottom.toFixed(0)}  ${parts.map((part) => `${part.top.toFixed(0)}-${part.bottom.toFixed(0)}:${part.opacity.toFixed(2)}${part.icon === false ? '!' : ''}`).join(' ')}`).join('\n');
+    // Visible text lies within the surface, which grows ahead of it.
+    for (const { time, sheetBottom, parts } of samples) {
+      for (const part of parts) {
+        if (part.opacity > 0.15) assert.ok(part.bottom <= sheetBottom + 2, `at ${time} ms a part shows past the surface\n${table}`);
+      }
+    }
+    // The rows' icons are there by the time a row shows.
+    const first = samples.find(({ parts }) => parts.some((part) => part.opacity > 0.15));
+    assert.ok(first.parts.every((part) => part.icon !== false), `icons missing as the rows show\n${table}`);
+    // Open, everything in place, within a third of a second.
+    const last = samples.at(-1);
+    const ended = samples.at(-2)?.time ?? 0;
+    assert.ok(last.time === null && ended <= 330, `still opening at ${ended} ms\n${table}`);
+    assert.ok(last.parts.length >= 2 && last.parts.every((part) => part.opacity > 0.99 && part.bottom <= last.sheetBottom + 2), `not open at ${last.time} ms\n${table}`);
+    if (process.env.ONE_SEARCH_TIMELINE) console.log(`# opening\n${table.replace(/^/gm, '# ')}`);
+  });
+
   overlayTest('the bar drawn in the page at once lies where the overlay\'s own bar takes its place, under a default zoom other than 100 %', async (context) => {
     const { worker, browser } = await open({ zoomLevel: Math.log(1.25) / Math.log(1.2) });
     const A = await createWindow(worker, 'A');
@@ -666,6 +730,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     // Vivaldi leaves a page that is attached to while it loads unanswered.
     await waitFor(() => worker.run(async (windowId) => (await chrome.tabs.query({ windowId })).some((tab) => tab.url.includes('/src/overlay.html?mode=tab') && tab.status === 'complete'), A));
     const overlay = await browser.page((url) => url.includes('/src/overlay.html?mode=tab'));
+    // From its first frame the tab shows the colour the picture averages to,
+    // never its own surface, until the picture is drawn.
+    const tint = await overlay.run(() => new URLSearchParams(location.search).get('tint'));
+    assert.match(tint ?? '', /^#[0-9a-f]{6}$/);
+    assert.equal(await overlay.run(() => getComputedStyle(document.documentElement).getPropertyValue('--tint').trim()), tint);
     await waitFor(() => overlay.run(() => document.body?.classList.contains('picture') === true));
     // The page's own code, run once the page is free, opens nothing more.
     await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -743,6 +812,20 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await waitFor(async () => (await overlayResults(frame))[0]?.title === 'Pin Tab');
     await frame.press('Enter', { wait: false });
     await waitFor(() => worker.run(async (id) => (await chrome.tabs.get(id)).pinned, tab.id));
+  });
+
+  overlayTest('a browser page whose name only holds the typed letters in order comes after the search', async () => {
+    const { worker, browser } = await open();
+    await createWindow(worker, 'A');
+    const frame = await pressOverlayShortcut(browser, 'A');
+    await typeInto(frame, 'series');
+    let rows;
+    await waitFor(async () => (rows = await overlayResults(frame)).some((row) => row.title === 'Search Engines'));
+    assert.deepEqual(rows.slice(0, 2).map((row) => [row.title, row.kind]), [['series', 'Search'], ['Search Engines', rows[1].kind]]);
+    // Named from the start of one of its words, it comes first.
+    await frame.run(() => { const query = document.getElementById('query'); query.value = ''; query.dispatchEvent(new InputEvent('input')); });
+    await typeInto(frame, 'engines');
+    await waitFor(async () => (await overlayResults(frame))[0]?.title === 'Search Engines');
   });
 
   overlayTest('a browser page named in the overlay shows its address and opens', async () => {
