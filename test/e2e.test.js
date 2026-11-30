@@ -441,7 +441,9 @@ function decodePng(buffer) {
 const FILM_PAGE = 'rgb(0 200 0)';
 const FILM_SURFACE = 'rgb(255 0 255)';
 const isPage = ([r, g, b]) => g > 30 && r < 25 && b < 25;
-const isSurface = ([r, g, b]) => r > 200 && b > 200 && g < 60;
+// The frame's surface, or that of the bar the page draws, light or dark.
+const near = (pixel, colour) => pixel.every((value, index) => Math.abs(value - colour[index]) <= 6);
+const isSurface = (pixel) => (pixel[0] > 200 && pixel[2] > 200 && pixel[1] < 60) || near(pixel, [250, 250, 250]) || near(pixel, [31, 31, 35]);
 
 // The overlay's opening as the screen shows it: the page's frames, as the
 // browser composites them with the overlay's frame in them, from the press of
@@ -951,6 +953,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       const page = await browser.page(pageUrl('A'));
       await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
       await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+      // An opening before tells the bar drawn in the page how far down to
+      // open from the press.
+      const before = await pressOverlayShortcut(browser, 'A');
+      await before.press('Escape', { wait: false });
+      await waitFor(async () => !(await overlayOpen(browser)));
       const shot = await filmOpening(browser, page, { slowdown });
       const film = readFilm(shot);
       printFilm(`slowdown ${slowdown}`, film);
@@ -965,6 +972,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       assert.ok(shown.length > 0, 'the bar never showed');
       // The bar appears soon after the press and stays where it appeared.
       assert.ok(shown[0].time <= 250, `the bar first showed ${shown[0].time} ms after the press`);
+      // It opens down from the frame it appears in, or the next the
+      // screencast catches.
+      const barHeight = Math.round((shot.box.barBottom - shot.box.top) * (shot.frames[0].image.width / shot.frames[0].metadata.deviceWidth));
+      const growing = shown.findIndex((frame) => frame.surfaceBottom !== null && frame.surfaceBottom > frame.top + barHeight + 3);
+      assert.ok(growing !== -1 && growing <= 1, `the box began to open ${growing === -1 ? 'never' : `${shown[growing].time - shown[0].time} ms after the bar showed`}`);
       const tops = [...new Set(shown.map((frame) => frame.top))];
       assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `the bar's top edge moved: ${tops.join(', ')}`);
       // The surface grows without going back, in several steps, and the box
@@ -977,8 +989,15 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       // A frame in between: the screencast catches a frame every few
       // hundredths of a second, so a glide shows in one at least, and a box
       // that jumps open shows in none.
+      // Judged only where the screencast caught a frame within the opening's
+      // time, as it gives one every tenth of a second or so.
       const first = Math.min(...bottoms);
-      assert.ok(bottoms.some((bottom) => bottom > first + 1 && bottom < full - 1), `the surface jumped open: ${bottoms.join(', ')}`);
+      const withSurface = shown.filter((frame) => frame.surfaceBottom !== null);
+      const jump = withSurface.findIndex((frame, index) => index > 0 && withSurface[index - 1].surfaceBottom <= first + 1 && frame.surfaceBottom >= full - 1);
+      if (jump !== -1) {
+        const gap = withSurface[jump].time - withSurface[jump - 1].time;
+        assert.ok(gap > 120, `the surface jumped open within ${gap} ms: ${bottoms.join(', ')}`);
+      }
     });
   }
 

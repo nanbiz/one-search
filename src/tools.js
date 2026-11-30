@@ -48,7 +48,7 @@ async function openOverlayTab(windowId, open) {
 // Opens the overlay over the page in the tab, centred over the page dimmed and
 // blurred, or closes it where it is open already. Runs in the
 // page, so it is self-contained.
-function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false) {
+function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false, expect = 0) {
   const id = 'one-search-overlay';
   const open = document.getElementById(id);
   if (open) {
@@ -101,23 +101,32 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false)
   // takes to load on a busy page; the frame takes its place once it has drawn
   // the same bar. It sits in a closed shadow root, out of the page's reach
   // and styles, and matches overlay.css's box and bar, with search.svg written
-  // out in it.
+  // out in it. From the press it opens down to the height the box had when
+  // it last opened (expect), on the curve of the box's own opening, which the
+  // frame then goes on with from where it has got to: a surface of that height
+  // slides down from behind the bar, inside a window that ends at the bar's
+  // top, and the shadow scales with it. Both are transforms, which the
+  // compositor draws; a clip animated here stayed undrawn until it ended.
   const shell = document.createElement('div');
   shell.style.cssText = 'all:initial;position:absolute;left:0;top:0';
   const shellRoot = shell.attachShadow({ mode: 'closed' });
   shellRoot.innerHTML = '<style>'
     + '.stage{position:absolute;inset:0;display:flex;justify-content:center;align-items:flex-start}'
-    + '.box{position:relative;top:max(24px,calc(50% - 198px));width:min(66.6%,825px);'
-    + 'background:#fafafa;color:#27272a;border:1px solid #e4e4e7;border-radius:15px;box-shadow:0 16px 60px rgb(0 0 0 / 0.28);'
+    + '.holder{position:relative;top:max(24px,calc(50% - 198px));width:calc(min(66.6%,825px) + 2px)}'
+    + '.shade{position:absolute;left:0;right:0;top:0;height:100%;border-radius:15px;box-shadow:0 16px 60px rgb(0 0 0 / 0.28);transform-origin:0 0}'
+    + '.window{position:absolute;left:0;right:0;top:0;overflow:hidden}'
+    + '.panel{box-sizing:border-box;height:100%;background:#fafafa;border:1px solid #e4e4e7;border-radius:15px}'
+    + '.box{position:relative;box-sizing:border-box;'
+    + 'background:#fafafa;color:#27272a;border:1px solid #e4e4e7;border-radius:15px;'
     + 'font:16.5px system-ui,sans-serif;overflow:hidden}'
     + '.bar{display:flex;align-items:center;gap:13px;padding:0 20px}'
     + 'svg{width:20px;height:20px;flex:none}'
     + '.text{flex:1;min-width:0;padding:18px 0;font-size:1.15em;white-space:pre;overflow:hidden}'
     + '.text:empty::before{content:"Search or enter address";color:#71717a}'
-    + '@media (prefers-color-scheme:dark){.box{background:#1f1f23;color:#e4e4e7;border-color:#34343a}.text:empty::before{color:#8b8b93}}'
-    + '</style><div class="stage"><div class="box"><div class="bar">'
+    + '@media (prefers-color-scheme:dark){.box,.panel{background:#1f1f23;color:#e4e4e7;border-color:#34343a}.text:empty::before{color:#8b8b93}}'
+    + '</style><div class="stage"><div class="holder"><div class="shade"></div><div class="window" hidden><div class="panel"></div></div><div class="box"><div class="bar">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="#8b8b93" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>'
-    + '<span class="text"></span></div></div></div>';
+    + '<span class="text"></span></div></div></div></div>';
   // Both are drawn at the size they have on a page that is not zoomed.
   const unzoom = (factor) => {
     for (const layer of [shell, frame]) {
@@ -216,24 +225,30 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false)
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== backdrop);
     if (focusedBefore instanceof HTMLElement) focusedBefore.focus({ preventScroll: true });
   };
-  // The frame shows once the overlay in it has drawn its bar.
+  // Once the overlay in the frame has drawn its bar, it opens its box from
+  // the time the bar here began to, still unseen, and the frame takes the
+  // bar's place once it has drawn the first frame of that.
+  let opening = null;
   function onMessage(event) {
     if (event.source !== frame.contentWindow) return;
     if (event.data === 'one-search:ready') {
       escapeHeld.then(() => {
         if (!dialog.isConnected) return;
-        ready = true;
-        dialog.dataset.ready = '1';
-        frame.style.opacity = '1';
-        shell.remove();
-        show(true);
-        frame.focus();
-        release();
-        if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
-        // The box opens once the screen shows the frame: a frame drawn with it
-        // shown and the one after, so its opening is seen from the start.
-        requestAnimationFrame(() => requestAnimationFrame(() => frame.contentWindow?.postMessage('one-search:shown', '*')));
+        // When the bar began to open, read off its own animation, which
+        // starts with the first frame drawn rather than when it was made.
+        const start = opening && Date.now() - (opening.currentTime ?? 0);
+        frame.contentWindow.postMessage({ oneSearchStart: start || null, oneSearchFrom: start ? expect : 0 }, '*');
       });
+    }
+    if (event.data === 'one-search:opening' && !ready && dialog.isConnected) {
+      ready = true;
+      dialog.dataset.ready = '1';
+      frame.style.opacity = '1';
+      shell.remove();
+      show(true);
+      frame.focus();
+      release();
+      if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
     }
     if (event.data === 'one-search:hide') {
       show(false);
@@ -250,7 +265,6 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false)
   setTimeout(() => {
     if (dialog.isConnected && !ready) close();
   }, 10_000);
-  frame.addEventListener('load', () => frame.focus());
   // Escape over the page before the frame has the keyboard closes the dialog
   // the browser's way; the overlay goes with it.
   dialog.addEventListener('close', close);
@@ -266,6 +280,19 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false)
   // until the frame takes the keyboard reach this page's listeners above.
   dialog.showModal();
   dialog.append(shell, frame);
+  const bar = shellRoot.querySelector('.box').offsetHeight;
+  // A height from a taller window opens no further than this one leaves room.
+  const holder = shellRoot.querySelector('.holder');
+  expect = Math.min(expect, holder.parentElement.clientHeight - holder.offsetTop - 24);
+  if (expect > bar + 1) {
+    const surface = shellRoot.querySelector('.window');
+    surface.hidden = false;
+    surface.style.height = `${expect}px`;
+    shellRoot.querySelector('.shade').style.height = `${expect}px`;
+    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'forwards' };
+    opening = surface.firstElementChild.animate([{ transform: `translateY(${bar - expect}px)` }, { transform: 'none' }], timing);
+    shellRoot.querySelector('.shade').animate([{ transform: `scaleY(${bar / expect})` }, { transform: 'none' }], timing);
+  }
   return { opened: Date.now(), readyState: document.readyState };
 }
 
@@ -305,7 +332,8 @@ export async function replaceNewTab(tab, url, back, { found = false } = {}) {
       const page = await chrome.tabs.get(back);
       if (page.windowId === tab.windowId) {
         const frameQuery = new URLSearchParams({ mode: 'frame', tab: page.id, window: page.windowId }).toString();
-        await chrome.scripting.executeScript({ target: { tabId: page.id }, func: toggleInPage, args: [overlayPath, frameQuery, true, zoomOf(page.id)], injectImmediately: true });
+        await boxHeightRead;
+        await chrome.scripting.executeScript({ target: { tabId: page.id }, func: toggleInPage, args: [overlayPath, frameQuery, true, zoomOf(page.id), false, boxHeight], injectImmediately: true });
         await chrome.tabs.update(page.id, { active: true });
         await removeNewTab(tab);
         return;
@@ -370,6 +398,20 @@ async function noteTiming(timing) {
   await chrome.storage.local.set({ overlayTimings: [...overlayTimings, timing].slice(-TIMINGS) });
 }
 
+// How tall the box was when it last opened, which the bar drawn in the page
+// opens down to from the press.
+// A worker started by the press waits for it.
+let boxHeight = 0;
+const boxHeightRead = chrome.storage.session.get('boxHeight').then(({ boxHeight: kept }) => {
+  if (kept > 0 && !boxHeight) boxHeight = kept;
+}, () => {});
+
+export function overlayHeight(height) {
+  if (!(height > 0) || height === boxHeight) return;
+  boxHeight = height;
+  chrome.storage.session.set({ boxHeight: height }).catch(() => {});
+}
+
 // The overlay's own steps, each a time, kept after the press's.
 export function overlayReady(tabId, steps) {
   const timing = opening.get(tabId);
@@ -426,7 +468,8 @@ export async function toggleOverlay(tab, { shortcut = false } = {}) {
     // A page busy with its own work runs the code that draws the overlay once
     // it gets to it, which no extension can bring forward; the overlay then
     // appears over the page as soon as the page lets it.
-    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut], injectImmediately: true });
+    await boxHeightRead;
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, boxHeight], injectImmediately: true });
     if (result?.opened) {
       const site = hostnameOf(tab.url);
       opening.set(tab.id, { at: new Date(key).toISOString(), site, loading: tab.status === 'loading', readyState: result.readyState, workerAge: key - workerStarted, pageRan: result.opened - key, injected: Date.now() - key, key });

@@ -1,5 +1,5 @@
 import { isCtrlT, overlayShortcut } from './shortcut.js';
-import { closeOtherTabs, overlayReady, replaceNewTab, toggleOverlay } from './tools.js';
+import { closeOtherTabs, overlayHeight, overlayReady, replaceNewTab, toggleOverlay } from './tools.js';
 import { learnTextBox, pageLoaded, tabGone, typeInto } from './type-into-worker.js';
 import { keepLearningSearch, learnFromPage, learnSearch, retryUnfound } from './site-search.js';
 
@@ -190,6 +190,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'typeInto' && sender.id === chrome.runtime.id && sender.url?.startsWith('chrome-extension://')) typeInto(message).catch(() => {});
   if (message?.type === 'openSetup') openSetup(message.windowId);
   if (message?.type === 'overlayReady') overlayReady(message.tabId, message.steps);
+  if (message?.type === 'overlayHeight') overlayHeight(message.height);
   if (message?.type === 'closeOtherTabs') {
     chrome.tabs.get(message.tabId).then((tab) => closeOtherTabs(tab)).catch(() => {});
   }

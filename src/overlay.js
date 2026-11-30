@@ -853,6 +853,20 @@ function fadeInAsOpening(element) {
     { duration: 150, delay: GLIDE.duration * glideTimeAt(reach) - elapsed, easing: 'ease-out', fill: 'backwards' });
 }
 
+// How far the glide's easing has come after this share of its time.
+function glideAt(time) {
+  const [x1, y1, x2, y2] = [0.2, 0.8, 0.2, 1];
+  const at = (a, b, t) => 3 * a * t * (1 - t) ** 2 + 3 * b * t ** 2 * (1 - t) + t ** 3;
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 24; step++) {
+    const middle = (low + high) / 2;
+    if (at(x1, x2, middle) < time) low = middle;
+    else high = middle;
+  }
+  return at(y1, y2, high);
+}
+
 // The share of the glide's time after which its easing has come this share
 // of the way, read off its curve.
 function glideTimeAt(progress) {
@@ -868,8 +882,8 @@ function glideTimeAt(progress) {
   return at(x1, x2, high);
 }
 
-function glide(change, { opening = false } = {}) {
-  const before = box.getBoundingClientRect();
+function glide(change, { opening = false, startedAt = null, from = 0 } = {}) {
+  let before = box.getBoundingClientRect();
   const rows = rowPlaces();
   for (const animation of [...sheet.getAnimations(), ...shade.getAnimations()]) animation.cancel();
   gliding = null;
@@ -877,6 +891,15 @@ function glide(change, { opening = false } = {}) {
   placeSheet();
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const after = box.getBoundingClientRect();
+  // The bar the page drew opened toward the height the box had last time.
+  // Where this box is that tall it goes on on the same curve; otherwise it
+  // goes on from where the bar has got to.
+  const elapsed = startedAt ? Math.min(Math.max(Date.now() - startedAt, 0), GLIDE.duration) : 0;
+  const sameCurve = startedAt && Math.abs(from - after.height) <= 1;
+  if (startedAt && !sameCurve && from > before.height) {
+    const height = before.height + (from - before.height) * glideAt(elapsed / GLIDE.duration);
+    before = { left: before.left, right: before.right, width: before.width, top: before.top, height, bottom: before.top + height };
+  }
   if (after.width > 0 && after.height > 0 && (before.width !== after.width || before.height !== after.height || before.top !== after.top)) {
     // The surface, its shadow and what the box holds all move on the
     // compositor: the surface is clipped from where the box was to where it
@@ -895,7 +918,7 @@ function glide(change, { opening = false } = {}) {
     const radius = getComputedStyle(sheet).borderRadius;
     const within = (rect) => `inset(${rect.top - area.top}px ${area.right - rect.right}px ${area.bottom - rect.bottom}px ${rect.left - area.left}px round ${radius})`;
     const surface = sheet.animate([{ clipPath: within(before) }, { clipPath: within(after) }], GLIDE);
-    shade.animate([
+    const shadow = shade.animate([
       { transform: `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width}, ${before.height / after.height})` },
       { transform: 'none' },
     ], GLIDE);
@@ -906,13 +929,20 @@ function glide(change, { opening = false } = {}) {
     }, () => {});
     if (opening) openingRun = { surface, top: after.top, start: before.height, growth: Math.max(after.height - before.height, 1) };
     const inset = `inset(${before.top - after.top}px ${after.right - before.right}px ${after.bottom - before.bottom}px ${before.left - after.left}px round ${radius})`;
-    box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
+    const clip = box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
+    // An opening the bar drawn in the page began goes on from where that
+    // has got to, on the same curve.
+    if (sameCurve) {
+      for (const animation of [surface, shadow, clip]) animation.currentTime = elapsed;
+    }
   }
   // As the box opens out of its bar, each row and offer fades in as the
   // growing edge reaches it, so none sits against the edge; what a later
   // change adds fades in where it is.
+  // Where the bar drawn in the page had opened all the way before this box
+  // took its place, its rows fade in where they are.
   const appearing = (element) => {
-    if (opening) fadeInAsOpening(element);
+    if (opening && openingRun?.surface.playState !== 'finished') fadeInAsOpening(element);
     else element.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
   };
   for (const row of resultsList.querySelectorAll('.row')) {
@@ -1252,21 +1282,33 @@ async function start() {
   const isOpen = new Promise((resolve) => {
     markOpen = resolve;
   });
-  const openBox = () => {
+  const openBox = (startedAt, from) => {
     glide(() => {
       box.classList.remove('opening');
       render();
-    }, { opening: true });
+    }, { opening: true, startedAt, from });
     (openingRun?.surface.finished ?? Promise.resolve()).catch(() => {}).then(markOpen);
+    // The height it opens to, for the bar the page draws at the next press:
+    // told at once, and again once open, with what came in meanwhile.
+    const tellHeight = () => chrome.runtime.sendMessage({ type: 'overlayHeight', height: box.getBoundingClientRect().height }).catch(() => {});
+    if (mode === 'frame') {
+      tellHeight();
+      isOpen.then(tellHeight);
+    }
   };
   if (mode === 'frame') {
-    const onShown = (event) => {
-      if (event.source !== window.parent || event.data !== 'one-search:shown') return;
-      window.removeEventListener('message', onShown);
+    // Over a page the box opens from when the bar the page drew began to,
+    // and the page shows this frame once its first frame of that is drawn.
+    const onStart = (event) => {
+      if (event.source !== window.parent || event.data?.oneSearchStart === undefined) return;
+      window.removeEventListener('message', onStart);
       shown = Date.now();
-      openBox();
+      openBox(event.data.oneSearchStart, event.data.oneSearchFrom);
+      // Told once the frame with the opening is drawn: the frame before
+      // shows the box still shut.
+      requestAnimationFrame(() => requestAnimationFrame(() => window.parent.postMessage('one-search:opening', '*')));
     };
-    window.addEventListener('message', onShown);
+    window.addEventListener('message', onStart);
   } else {
     openBox();
   }
