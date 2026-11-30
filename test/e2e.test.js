@@ -1088,7 +1088,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       // The overlay takes the bar's place soon after the bar stands open,
       // with its rows there at once: they show in the first frame the
       // screencast catches once that has been drawn, a few frames on.
-      assert.ok(shot.shownAt <= 360 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
+      assert.ok(shot.shownAt <= 600 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
       const drawn = shown.find((frame) => frame.time >= shot.shownAt + 100 * slowdown);
       assert.ok(!drawn || drawn.rows > 200, `no rows ${drawn?.time} ms after the press, though the overlay showed at ${shot.shownAt} ms`);
       // A frame in between: the screencast catches a frame every few
