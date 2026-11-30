@@ -519,7 +519,8 @@ async function filmOpening(browser, page, { slowdown = 1, film = 3000 } = {}) {
     const bar = document.getElementById('bar').getBoundingClientRect();
     return { left, right, top, bottom, barBottom: bar.bottom };
   });
-  return { frame, box, pressed, frames: frames.map(({ data, metadata }) => ({ image: decodePng(Buffer.from(data, 'base64')), metadata })) };
+  const shownAt = Number(await page.run(() => document.getElementById('one-search-overlay')?.dataset.shownAt)) - pressed;
+  return { frame, box, pressed, shownAt, frames: frames.map(({ data, metadata }) => ({ image: decodePng(Buffer.from(data, 'base64')), metadata })) };
 }
 
 // What each frame of a film shows, read off its pixels alone: whether the
@@ -552,6 +553,21 @@ function readFilm({ box, pressed, frames }) {
       if (content) contentBottom = y;
     }
     const barBottom = px(box.barBottom);
+    // What the rows draw: pixels inside the surface below the bar that are
+    // neither surface nor page, as text and icons are.
+    let rows = 0;
+    if (top !== null && surfaceBottom !== null) {
+      for (let y = top + barBottom - px(box.top) + 6; y < surfaceBottom - 6; y++) {
+        for (let x = left + 6; x <= right - 6; x += 2) {
+          const pixel = image.at(x, y);
+          if (!isSurface(pixel) && !isPage(pixel)) rows++;
+        }
+      }
+    }
+    // A rounded corner leaves the page showing at the very corner of the
+    // box's outline; a square one covers it.
+    const corner = (x, y) => isPage(image.at(x, y));
+    const roundTop = top === null ? null : corner(px(box.left) + 1, top + 1) && corner(px(box.right) - 2, top + 1);
     // Content further down than the surface and the bar, beyond the border's
     // and edges' blending, shows the overlay drawing where it has no surface.
     if (contentBottom !== null && contentBottom > Math.max(surfaceBottom ?? 0, top === null ? 0 : top + barBottom - px(box.top)) + 4) {
@@ -564,6 +580,8 @@ function readFilm({ box, pressed, frames }) {
       surfaceBottom,
       contentBottom,
       outside,
+      rows,
+      roundTop,
       // How far the shadow reaches below the surface, in the page's pixels.
       shadow: surfaceBottom !== null && shadowBottom !== null ? Math.round((shadowBottom - surfaceBottom) / scale) : null,
     };
@@ -1056,6 +1074,14 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       const full = Math.max(...bottoms);
       const opened = shown.find((frame) => frame.surfaceBottom !== null && frame.surfaceBottom >= full - 1);
       assert.ok(opened.time <= 1000 * slowdown ** 0.5, `the box was open ${opened.time} ms after the press`);
+      // Its top corners are round in every frame, from the first.
+      assert.deepEqual(shown.filter((frame) => frame.roundTop === false).map((frame) => frame.time), []);
+      // The overlay takes the bar's place as the bar stands open, with its
+      // rows there at once: they show in the first frame the screencast
+      // catches once that has been drawn, two frames on.
+      assert.ok(shot.shownAt <= 300 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
+      const drawn = shown.find((frame) => frame.time >= shot.shownAt + 34);
+      assert.ok(!drawn || drawn.rows > 200, `no rows ${drawn?.time} ms after the press, though the overlay showed at ${shot.shownAt} ms`);
       // A frame in between: the screencast catches a frame every few
       // hundredths of a second, so a glide shows in one at least, and a box
       // that jumps open shows in none.

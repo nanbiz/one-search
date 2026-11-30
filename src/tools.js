@@ -114,7 +114,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     + '.stage{position:absolute;inset:0;display:flex;justify-content:center;align-items:flex-start}'
     + '.holder{position:relative;top:max(24px,calc(50% - 198px));width:calc(min(66.6%,825px) + 2px)}'
     + '.shade{position:absolute;left:0;right:0;top:0;height:100%;border-radius:15px;box-shadow:0 16px 60px rgb(0 0 0 / 0.28);transform-origin:0 0}'
-    + '.window{position:absolute;left:0;right:0;top:0;overflow:hidden}'
+    + '.window{position:absolute;left:0;right:0;top:0;overflow:hidden;border-radius:15px}'
     + '.panel{box-sizing:border-box;height:100%;background:#fafafa;border:1px solid #e4e4e7;border-radius:15px}'
     + '.box{position:relative;box-sizing:border-box;'
     + 'background:#fafafa;color:#27272a;border:1px solid #e4e4e7;border-radius:15px;'
@@ -229,25 +229,35 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // the time the bar here began to, still unseen, and the frame takes the
   // bar's place once it has drawn the first frame of that.
   let opening = null;
+  let handing = false;
+  function swapIn() {
+    if (ready || !dialog.isConnected) return;
+    ready = true;
+    dialog.dataset.ready = '1';
+    dialog.dataset.shownAt = String(Date.now());
+    frame.style.opacity = '1';
+    shell.remove();
+    show(true);
+    frame.focus();
+    release();
+    if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
+  }
   function onMessage(event) {
     if (event.source !== frame.contentWindow) return;
     if (event.data === 'one-search:ready') {
-      // Once the bar has opened all the way: two compositors started apart
-      // cannot be told to stand at the same point of one motion.
-      escapeHeld.then(() => opening?.finished.catch(() => {})).then(() => {
+      // The frame takes the bar's place once the bar has opened all the way:
+      // two compositors started apart cannot be told to stand at the same
+      // point of one motion. Meanwhile it opens its box unseen, told when
+      // the bar began to and when it stands open.
+      escapeHeld.then(() => {
         if (!dialog.isConnected) return;
-        frame.contentWindow.postMessage({ oneSearchStart: opening ? Date.now() - 180 : null, oneSearchFrom: opening ? expect : 0 }, '*');
+        const start = opening && Date.now() - (opening.currentTime ?? 0);
+        frame.contentWindow.postMessage({ oneSearchStart: start || null, oneSearchFrom: opening ? expect : 0, oneSearchEnd: start ? start + 180 : null }, '*');
       });
     }
-    if (event.data === 'one-search:opening' && !ready && dialog.isConnected) {
-      ready = true;
-      dialog.dataset.ready = '1';
-      frame.style.opacity = '1';
-      shell.remove();
-      show(true);
-      frame.focus();
-      release();
-      if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
+    if (event.data === 'one-search:opening' && !handing) {
+      handing = true;
+      (opening?.finished ?? Promise.resolve()).catch(() => {}).then(swapIn);
     }
     if (event.data === 'one-search:hide') {
       show(false);
