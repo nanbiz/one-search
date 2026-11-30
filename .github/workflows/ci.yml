@@ -104,24 +104,15 @@ jobs:
           mv "$RUNNER_TEMP/manifest.json" manifest.json
           node scripts/package.js
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      # The release and its tag stay; each build replaces the zips and names
-      # its commit, so no tag is created or moved.
+      # Each build replaces the release, its tag moved to the build's commit,
+      # so its date, its commit and its source archives are the build's own.
+      # The download addresses stay the same.
       - run: |
           # The same zip also under a fixed name, so one download link always
           # gives the newest test build.
           cp "dist/one-search-$VERSION.zip" dist/one-search-test.zip
-          if ! gh release view test-build >/dev/null 2>&1; then
-            gh release create test-build dist/*.zip --prerelease --target "$GITHUB_SHA" --title "Test build $VERSION" --notes "Built from $GITHUB_SHA."
-            exit 0
-          fi
-          gh release upload test-build dist/*.zip --clobber
-          for asset in $(gh release view test-build --json assets --jq '.assets[].name'); do
-            case "$asset" in
-              one-search-test.zip|"one-search-$VERSION.zip") ;;
-              *) gh release delete-asset test-build "$asset" --yes ;;
-            esac
-          done
-          gh release edit test-build --prerelease --title "Test build $VERSION" --notes "Built from $GITHUB_SHA."
+          gh release delete test-build --cleanup-tag --yes 2>/dev/null || true
+          gh release create test-build dist/one-search-test.zip "dist/one-search-$VERSION.zip" --prerelease --target "$GITHUB_SHA" --title "Test build $VERSION" --notes "Built from $GITHUB_SHA."
         env:
           GH_TOKEN: ${{ github.token }}
 
