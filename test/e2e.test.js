@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
 import { inflateSync } from 'node:zlib';
-import { after, afterEach, before, describe, test } from 'node:test';
+import { after, afterEach, before, describe, test as nodeTest } from 'node:test';
+
+// E2E_SHARD=i/n runs every nth test from the ith on and skips the rest, so
+// n runs side by side share the suite.
+const [shardIndex, shardCount] = (process.env.E2E_SHARD ?? '0/1').split('/').map(Number);
+let testOrdinal = 0;
+function test(name, ...rest) {
+  const mine = testOrdinal++ % shardCount === shardIndex;
+  return mine ? nodeTest(name, ...rest) : nodeTest.skip(name, ...rest);
+}
 import { fileURLToPath } from 'node:url';
 import { createSandbox, findBrowserExecutable, launchBrowser, waitFor } from './browser.js';
 
