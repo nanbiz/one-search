@@ -104,15 +104,18 @@ jobs:
           mv "$RUNNER_TEMP/manifest.json" manifest.json
           node scripts/package.js
           echo "VERSION=$version" >> "$GITHUB_ENV"
+        env:
+          CRX_KEY: ${{ secrets.CRX_KEY }}
       # Each build replaces the release, its tag moved to the build's commit,
       # so its date, its commit and its source archives are the build's own.
       # The download addresses stay the same.
       - run: |
-          # The same zip also under a fixed name, so one download link always
-          # gives the newest test build.
+          # The same zip and crx also under a fixed name, so one download link
+          # always gives the newest test build.
           cp "dist/one-search-$VERSION.zip" dist/one-search-test.zip
+          cp "dist/one-search-$VERSION.crx" dist/one-search-test.crx
           gh release delete test-build --cleanup-tag --yes 2>/dev/null || true
-          gh release create test-build dist/one-search-test.zip "dist/one-search-$VERSION.zip" --prerelease --target "$GITHUB_SHA" --title "Test build $VERSION" --notes "Built from $GITHUB_SHA."
+          gh release create test-build dist/one-search-test.zip dist/one-search-test.crx "dist/one-search-$VERSION.zip" "dist/one-search-$VERSION.crx" --prerelease --target "$GITHUB_SHA" --title "Test build $VERSION" --notes "Built from $GITHUB_SHA."
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -147,13 +150,15 @@ jobs:
           CWS_ITEM_ID: ${{ vars.CWS_ITEM_ID }}
       - if: ${{ !contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) }}
         run: node scripts/package.js
+        env:
+          CRX_KEY: ${{ secrets.CRX_KEY }}
       - if: contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && steps.version.outputs.exists == 'true'
         run: gh release download "${{ steps.version.outputs.tag }}" --pattern '*.zip' --dir dist
         env:
           GH_TOKEN: ${{ github.token }}
       - if: ${{ !contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && steps.version.outputs.exists != 'true' }}
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" dist/*.zip --title "${{ steps.version.outputs.tag }}" --generate-notes
+          gh release create "${{ steps.version.outputs.tag }}" dist/*.zip dist/*.crx --title "${{ steps.version.outputs.tag }}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
       # The store takes the same zip and puts it up for review, unless it
