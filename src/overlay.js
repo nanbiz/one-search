@@ -934,10 +934,9 @@ function glide(change, { opening = false, startedAt = null, from = 0, endsAt = n
   const after = box.getBoundingClientRect();
   // The bar the page drew opens toward the height the box had last time, and
   // this frame, unseen, takes its place once it stands open (endsAt). Where
-  // this box is that tall it opens on the same curve meanwhile, so it stands
-  // open with its rows when it takes the bar's place; otherwise it waits and
-  // goes on from that height once it shows. Where the bar had already opened
-  // all the way, it goes on from there at once.
+  // this box is that tall it stands open with its rows meanwhile; otherwise
+  // it waits at that height and goes on from there once it shows. Where the
+  // bar had already opened all the way, it goes on from there at once.
   const elapsed = startedAt ? Math.min(Math.max(Date.now() - startedAt, 0), GLIDE.duration) : 0;
   const sameCurve = startedAt && Math.abs(from - after.height) <= 1;
   const unseen = endsAt ? Math.max(endsAt - Date.now(), 0) : 0;
@@ -977,16 +976,13 @@ function glide(change, { opening = false, startedAt = null, from = 0, endsAt = n
     const clip = box.animate([{ clipPath: inset }, { clipPath: `inset(0 round ${radius})` }], GLIDE);
     // An opening the bar drawn in the page began goes on from where that
     // has got to, on the same curve.
-    if (sameCurve) {
+    if (sameCurve && unseen > 0) {
+      // Unseen until the bar stands open, it stands open at once and draws
+      // nothing new until it shows: whatever frame of it the browser drew
+      // last, the page shows the open box.
+      for (const animation of [surface, shadow, clip]) animation.finish();
+    } else if (sameCurve) {
       for (const animation of [surface, shadow, clip]) animation.currentTime = elapsed;
-      // Unseen meanwhile, it stands open itself two frames before the bar does,
-      // when the page shows it: started a frame or more after it was told to,
-      // on a busy machine it would still be a few pixels short then.
-      if (unseen > 0) {
-        setTimeout(() => {
-          for (const animation of [surface, shadow, clip]) if (animation.playState === 'running') animation.finish();
-        }, Math.max(unseen - 34, 0));
-      }
     } else if (unseen > 0) {
       for (const animation of [surface, shadow, clip]) animation.currentTime = -unseen;
     }

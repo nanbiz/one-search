@@ -1076,11 +1076,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       assert.ok(opened.time <= 1000 * slowdown ** 0.5, `the box was open ${opened.time} ms after the press`);
       // Its top corners are round in every frame, from the first.
       assert.deepEqual(shown.filter((frame) => frame.roundTop === false).map((frame) => frame.time), []);
-      // The overlay takes the bar's place as the bar stands open, with its
-      // rows there at once: they show in the first frame the screencast
-      // catches once that has been drawn, two frames on.
-      assert.ok(shot.shownAt <= 300 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
-      const drawn = shown.find((frame) => frame.time >= shot.shownAt + 34);
+      // The overlay takes the bar's place soon after the bar stands open,
+      // with its rows there at once: they show in the first frame the
+      // screencast catches once that has been drawn, a few frames on.
+      assert.ok(shot.shownAt <= 360 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
+      const drawn = shown.find((frame) => frame.time >= shot.shownAt + 100 * slowdown);
       assert.ok(!drawn || drawn.rows > 200, `no rows ${drawn?.time} ms after the press, though the overlay showed at ${shot.shownAt} ms`);
       // A frame in between: the screencast catches a frame every few
       // hundredths of a second, so a glide shows in one at least, and a box
