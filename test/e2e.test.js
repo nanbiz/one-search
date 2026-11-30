@@ -2087,6 +2087,76 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.ok(pages <= 1, `${pages} setup pages after a restart`);
   });
 
+  // Puts the extension's command on a key, as the browser's shortcuts page
+  // does, and presses that key on the page until the overlay is over it.
+  async function pressBoundKey(worker, browser, commandName, keybinding, url, key) {
+    const extensions = await worker.run(async () => (await chrome.tabs.create({ url: 'chrome://extensions', active: false })).id);
+    await waitFor(() => worker.run(async (id) => (await chrome.tabs.get(id)).status === 'complete', extensions));
+    const settings = await browser.page((candidate) => /^[a-z]+:\/\/extensions/.test(candidate));
+    const id = await worker.run(() => chrome.runtime.id);
+    await settings.run((extensionId, name, keys) => new Promise((resolve) => chrome.developerPrivate.updateExtensionCommand(
+      { extensionId, commandName: name, keybinding: keys }, resolve)), id, commandName, keybinding);
+    await worker.run((tabId) => chrome.tabs.remove(tabId), extensions);
+    await waitFor(async () => (await worker.run(async (name) => (await chrome.commands.getAll()).find((c) => c.name === name).shortcut, commandName)) === keybinding);
+    await waitFor(() => worker.run(async (address) => (await chrome.tabs.query({ url: address })).some((tab) => tab.active && tab.status === 'complete'), url));
+    const page = await browser.page(url);
+    await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+    await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+    for (let attempt = 1; ; attempt++) {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        current.browser.connection.send('Input.dispatchKeyEvent', { type, ...key, modifiers: 2 }, page.sessionId).catch(() => {});
+      }
+      const opened = await waitFor(async () => (await browser.targets()).some((info) => info.type === 'iframe' && info.url.includes('/src/overlay.html')), { timeout: 8_000 }).then(() => true, () => false);
+      if (opened) return { page, frame: await overlayFrame(browser) };
+      if (attempt === SHORTCUT_TRIES) throw new NoOverlayInPage('the key was given no access to the page');
+      for (const info of (await browser.targets()).filter((target) => target.url.includes('/src/overlay.html?mode=tab'))) {
+        await current.browser.connection.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
+      }
+      await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+    }
+  }
+  const CTRL_L = { key: 'l', code: 'KeyL', windowsVirtualKeyCode: 76, nativeVirtualKeyCode: 76 };
+
+  overlayTest('Ctrl+L opens the overlay holding the page\'s address, selected and alone, and a new address opens in that tab', async (context) => {
+    if (/vivaldi/i.test(executable ?? '')) return context.skip('Vivaldi gives the shortcut no access to the page on the CI runner');
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    const { frame } = await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', pageUrl('A'), CTRL_L);
+    const shown = await frame.run(() => {
+      const input = document.getElementById('query');
+      return { value: input.value, selected: input.selectionStart === 0 && input.selectionEnd === input.value.length, rows: document.querySelectorAll('#results .row').length, chip: !document.getElementById('chip').hidden };
+    });
+    assert.deepEqual(shown, { value: pageUrl('A'), selected: true, rows: 0, chip: false });
+    const before = (await tabsIn(worker, A)).length;
+    await typeInto(frame, pageUrl('B'));
+    await waitFor(async () => (await overlayResults(frame)).length > 0);
+    await frame.press('Enter', { wait: false });
+    await waitFor(async () => (await tabsIn(worker, A)).some((tab) => tab.active && tab.title === 'B'));
+    assert.equal((await tabsIn(worker, A)).length, before);
+  });
+
+  overlayTest('Ctrl+L on a search results page holds the site\'s search with its term, and the edited term searches in that tab', async (context) => {
+    if (/vivaldi/i.test(executable ?? '')) return context.skip('Vivaldi gives the shortcut no access to the page on the CI runner');
+    const { worker, browser } = await open();
+    // The test server's search, as one learned from a site visited.
+    await worker.run((address) => chrome.storage.local.set({ learnedSearch: { '127.0.0.1': address } }), `${origin}/find?q={{{s}}}`);
+    const results = `${origin}/find?q=spanish+stories`;
+    const A = await worker.run(async (url) => (await chrome.windows.create({ url, focused: true })).id, results);
+    await focus(worker, A);
+    const { frame } = await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', results, CTRL_L);
+    const shown = await frame.run(() => {
+      const input = document.getElementById('query');
+      return { value: input.value, caret: input.selectionStart === input.value.length && input.selectionEnd === input.value.length, chip: document.getElementById('chip').textContent, rows: document.querySelectorAll('#results .row').length };
+    });
+    assert.deepEqual(shown, { value: 'spanish stories', caret: true, chip: '127.0.0.1', rows: 0 });
+    const before = (await tabsIn(worker, A)).length;
+    await typeInto(frame, ' beginner');
+    await waitFor(async () => (await overlayResults(frame)).length > 0);
+    await frame.press('Enter', { wait: false });
+    await waitFor(async () => (await tabsIn(worker, A)).some((tab) => tab.active && tab.url === `${origin}/find?q=spanish%20stories%20beginner`));
+    assert.equal((await tabsIn(worker, A)).length, before);
+  });
+
   overlayTest('once put on Ctrl+T, Ctrl+T opens the overlay and no tab', async (context) => {
     // Vivaldi on the CI runner gives the shortcut no access to the page, so
     // the overlay opens as a tab there, which is a tab more.

@@ -17,6 +17,12 @@ const params = new URLSearchParams(location.search);
 const mode = params.get('mode') ?? 'tab';
 // The overlay's own tab is given up for whatever is picked.
 const replacing = mode === 'tab';
+// Opened to edit the page's address (Ctrl+L): what is picked loads in the
+// page's tab.
+const editing = params.get('edit') === '1';
+const inTargetTab = replacing || editing;
+// What it opened holding, shown alone until it is changed.
+let editPrefill = null;
 // The extension's fixed address, where the overlay opens as a tab, and the
 // one chrome.runtime.getURL gives, which use_dynamic_url can make new for
 // every browser start.
@@ -203,6 +209,31 @@ async function readSearchAddresses() {
   if (!numberMode && !siteSearch) render();
 }
 
+// The term a search results page was asked for, read off its address by its
+// site's search address, or null.
+function searchTermOf(url) {
+  const address = searchAddressOf(url);
+  if (!address) return null;
+  try {
+    const page = new URL(url);
+    const template = new URL(address.replaceAll('{{{s}}}', 'TERM_HERE'));
+    if (hostOf(template.href) !== hostOf(page.href)) return null;
+    for (const [name, value] of template.searchParams) {
+      if (!value.includes('TERM_HERE') || template.pathname !== page.pathname) continue;
+      const [before, after] = value.split('TERM_HERE');
+      const found = page.searchParams.get(name) ?? '';
+      return found.startsWith(before) && found.endsWith(after) ? found.slice(before.length, found.length - after.length) || null : null;
+    }
+    const [before, after] = template.pathname.split('TERM_HERE');
+    if (after !== undefined && page.pathname.startsWith(before) && page.pathname.endsWith(after) && page.pathname.length > before.length + after.length) {
+      return decodeURIComponent(page.pathname.slice(before.length, page.pathname.length - after.length)).replaceAll('+', ' ');
+    }
+  } catch {
+    // An address the URL parser does not take holds no search.
+  }
+  return null;
+}
+
 function searchAddressOf(url) {
   const host = hostOf(url ?? '');
   return host && searchAddresses ? searchAddresses[host] || null : null;
@@ -246,7 +277,7 @@ function siteSearchItems(text) {
       glyph: true,
       kind: 'Send to page',
       site: siteSearch.host,
-      pick: () => chrome.runtime.sendMessage({ type: 'typeInto', site: siteSearch.host, text: text.trim(), ...(replacing ? { tabId: target.id } : { windowId: target.windowId }) }),
+      pick: () => chrome.runtime.sendMessage({ type: 'typeInto', site: siteSearch.host, text: text.trim(), ...(inTargetTab ? { tabId: target.id } : { windowId: target.windowId }) }),
     }];
   }
   const url = siteSearch.address.replaceAll('{{{s}}}', encodeURIComponent(text.trim()));
@@ -429,12 +460,12 @@ async function openAddress(address) {
   // The browser refuses a local file without its file access, so the address
   // leads to the page holding that switch.
   const url = isFileAddress(address) && !filesAllowed ? filesPage : address;
-  if (replacing) await chrome.tabs.update(target.id, { url });
+  if (inTargetTab) await chrome.tabs.update(target.id, { url });
   else await chrome.tabs.create({ windowId: target.windowId, url });
 }
 
 async function search(text) {
-  if (replacing) await chrome.search.query({ text, tabId: target.id });
+  if (inTargetTab) await chrome.search.query({ text, tabId: target.id });
   else await chrome.search.query({ text, disposition: 'NEW_TAB' });
 }
 
@@ -627,7 +658,10 @@ function render() {
   box.style.setProperty('--row', `${height ?? ROW_HEIGHTS[0]}px`);
   box.style.marginTop = top === undefined ? '' : `${top}px`;
   resultsList.replaceChildren();
-  items.forEach((item, index) => {
+  // Opened to edit an address, it shows the address alone until it changes;
+  // Enter still acts on the first row.
+  const untouched = editPrefill !== null && text === editPrefill;
+  (untouched ? [] : items).forEach((item, index) => {
     const element = row(item);
     if (item.tabId !== undefined) element.dataset.key = String(item.tabId);
     const isSelected = index === selected && (!listingTabs() || keyboardOnTabs);
@@ -1258,7 +1292,25 @@ async function start() {
     close();
     return;
   }
-  if (kept && !typedHere && kept.tabId === target.id && Date.now() - kept.at < KEEP_QUERY_MS) {
+  box.classList.toggle('editing', editing);
+  if (editing && !typedHere) {
+    // The page's address, selected, or on a search results page the site's
+    // search with its term, the cursor after it.
+    const page = mode === 'frame' ? target : tabs.find((tab) => tab.id === Number(params.get('back')));
+    const url = page?.url ?? '';
+    if (!searchAddresses) await readSearchAddresses();
+    const term = searchTermOf(url);
+    if (term) {
+      enterSiteSearch({ url });
+      query.value = term;
+      query.setSelectionRange(term.length, term.length);
+    } else {
+      query.value = url;
+      query.select();
+    }
+    typed = query.value;
+    editPrefill = typed;
+  } else if (kept && !typedHere && kept.tabId === target.id && Date.now() - kept.at < KEEP_QUERY_MS) {
     query.value = kept.text;
     typed = kept.text;
     query.select();
@@ -1294,7 +1346,7 @@ async function start() {
     // The height it opens to, for the bar the page draws at the next press:
     // told at once, and again once open, with what came in meanwhile.
     const tellHeight = () => chrome.runtime.sendMessage({ type: 'overlayHeight', height: box.getBoundingClientRect().height }).catch(() => {});
-    if (mode === 'frame') {
+    if (mode === 'frame' && !editing) {
       tellHeight();
       isOpen.then(tellHeight);
     }

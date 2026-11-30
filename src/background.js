@@ -199,6 +199,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 // The overlay opens on the extension's shortcut, which the user can put on
 // Ctrl+T, and on a click on the toolbar button.
 chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command === 'edit-address') {
+    if (await switchRead && on) toggleOverlay(tab, { shortcut: true, edit: true });
+    return;
+  }
   if (command !== 'open-overlay') return;
   if (await switchRead && on) toggleOverlay(tab, { shortcut: true });
   else await chrome.tabs.create({ windowId: tab?.windowId });

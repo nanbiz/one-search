@@ -454,7 +454,10 @@ const zoomOf = (tabId) => zooms.get(tabId) ?? 1;
 // A shortcut kept pressed arrives every few hundredths of a second.
 const REPEAT_MS = 120;
 
-export async function toggleOverlay(tab, { shortcut = false } = {}) {
+// With edit set, as on Ctrl+L, the overlay holds the address of the page, or
+// on a search results page that search's term, and what is picked loads in
+// the page's tab.
+export async function toggleOverlay(tab, { shortcut = false, edit = false } = {}) {
   const sincePress = Date.now() - overlayCommandAt;
   overlayCommandAt = Date.now();
   if (shortcut && sincePress < REPEAT_MS) return;
@@ -462,13 +465,13 @@ export async function toggleOverlay(tab, { shortcut = false } = {}) {
   // extension may draw on it, so a second overlay would open beside that one.
   if (!tab || isOverlayTab(tab) || replacing.has(tab.id) || openingIn.has(tab.windowId)) return;
   try {
-    const query = new URLSearchParams({ mode: 'frame', tab: tab.id, window: tab.windowId }).toString();
+    const query = new URLSearchParams({ mode: 'frame', tab: tab.id, window: tab.windowId, ...(edit ? { edit: '1' } : {}) }).toString();
     const key = overlayCommandAt;
     // A page busy with its own work runs the code that draws the overlay once
     // it gets to it, which no extension can bring forward; the overlay then
     // appears over the page as soon as the page lets it.
     await boxHeightRead;
-    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, boxHeight], injectImmediately: true });
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, edit ? 0 : boxHeight], injectImmediately: true });
     if (result?.opened) {
       const site = hostnameOf(tab.url);
       opening.set(tab.id, { at: new Date(key).toISOString(), site, loading: tab.status === 'loading', readyState: result.readyState, workerAge: key - workerStarted, pageRan: result.opened - key, injected: Date.now() - key, key });
@@ -492,7 +495,7 @@ export async function toggleOverlay(tab, { shortcut = false } = {}) {
           at: Date.now(),
         },
       });
-      const query = new URLSearchParams({ mode: 'tab', closes: '1', back: tab.id });
+      const query = new URLSearchParams({ mode: 'tab', closes: '1', back: tab.id, ...(edit ? { edit: '1' } : {}) });
       return chrome.tabs.create({ windowId: tab.windowId, index: tab.index + 1, active: true, url: overlayTabUrl(query) });
     });
   }

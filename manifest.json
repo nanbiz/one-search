@@ -33,6 +33,9 @@
         "default": "Ctrl+Shift+Space"
       },
       "description": "Open a new tab"
+    },
+    "edit-address": {
+      "description": "Edit the address of the page"
     }
   },
   "web_accessible_resources": [

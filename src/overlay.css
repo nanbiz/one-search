@@ -64,6 +64,11 @@ body.tab #box {
   display: none;
 }
 
+/* Opened to edit an address, it offers nothing more. */
+#box.editing .offer {
+  display: none;
+}
+
 /* The box's surface and border are a layer of their own behind its content,
    and its shadow another behind that, so a change of the box's size animates
    on these layers alone, clipped and scaled by the compositor in step with
