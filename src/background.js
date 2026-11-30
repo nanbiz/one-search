@@ -14,23 +14,81 @@ const switchRead = chrome.storage.local.get('off').then(({ off }) => {
   return on;
 });
 
-// The button's icon as image data, greyed while switched off.
-async function buttonIcon(grey) {
+// What the button shows over its icon for a while, as an icon of Lucide
+// (lucide.dev, 24 units square) on a round badge in its lower right corner.
+const MARKS = {
+  checking: { color: '#2563eb', spins: true, paths: ['M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8', 'M21 3v5h-5', 'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16', 'M8 16H3v5'] },
+  current: { color: '#16a34a', paths: ['M20 6 9 17l-5-5'] },
+  updating: { color: '#2563eb', paths: ['M12 5v14', 'm19 12-7 7-7-7'] },
+  waiting: { color: '#d97706', paths: ['M12 8v4', 'M12 16h.01'] },
+  failed: { color: '#dc2626', paths: ['M12 8v4', 'M12 16h.01'] },
+};
+
+const iconBitmaps = {};
+
+// The button's icon as image data, greyed while switched off, with a mark
+// turned by angle where it has one.
+async function buttonIcon(grey, mark = null, angle = 0) {
   const imageData = {};
   for (const size of [16, 32]) {
-    const bitmap = await createImageBitmap(await (await fetch(chrome.runtime.getURL(`icons/icon-${size}.png`))).blob());
+    iconBitmaps[size] ??= await createImageBitmap(await (await fetch(chrome.runtime.getURL(`icons/icon-${size}.png`))).blob());
     const canvas = new OffscreenCanvas(size, size);
     const context = canvas.getContext('2d');
-    context.drawImage(bitmap, 0, 0, size, size);
+    context.drawImage(iconBitmaps[size], 0, 0, size, size);
     const image = context.getImageData(0, 0, size, size);
     for (let index = 0; grey && index < image.data.length; index += 4) {
       const [red, green, blue] = image.data.slice(index, index + 3);
       const level = Math.round(0.3 * red + 0.59 * green + 0.11 * blue);
       image.data.set([level, level, level, Math.round(image.data[index + 3] * 0.55)], index);
     }
-    imageData[size] = image;
+    if (mark) {
+      context.putImageData(image, 0, 0);
+      const radius = size * 0.3;
+      const centre = size - radius;
+      context.fillStyle = mark.color;
+      context.beginPath();
+      context.arc(centre, centre, radius, 0, 2 * Math.PI);
+      context.fill();
+      context.translate(centre, centre);
+      context.rotate(angle);
+      context.scale((radius * 1.3) / 24, (radius * 1.3) / 24);
+      context.translate(-12, -12);
+      context.strokeStyle = '#fff';
+      context.lineWidth = 3;
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      for (const path of mark.paths) context.stroke(new Path2D(path));
+      imageData[size] = context.getImageData(0, 0, size, size);
+    } else {
+      imageData[size] = image;
+    }
   }
   return imageData;
+}
+
+let markSpin = null;
+let markEnd = null;
+
+// Shows a mark on the button and its words when hovered, until clearMark.
+async function showMark(name, title) {
+  clearInterval(markSpin);
+  clearTimeout(markEnd);
+  const mark = MARKS[name];
+  const draw = (angle) => buttonIcon(on === false, mark, angle).then((imageData) => chrome.action.setIcon({ imageData })).catch(() => {});
+  await chrome.action.setTitle({ title }).catch(() => {});
+  await draw(0);
+  if (mark.spins) {
+    let angle = 0;
+    markSpin = setInterval(() => draw(angle += Math.PI / 6), 80);
+  }
+}
+
+function clearMark(after) {
+  clearTimeout(markEnd);
+  markEnd = setTimeout(() => {
+    clearInterval(markSpin);
+    showSwitch();
+  }, after);
 }
 
 async function showSwitch() {
@@ -191,21 +249,36 @@ reloadIntoNewerBuild();
 const updatable = chrome.management.getSelf().then((self) => self.installType === 'normal', () => false);
 chrome.runtime.onUpdateAvailable.addListener(() => {
   updateReady = true;
-  reloadIntoNewerBuild();
+  setTimeout(reloadIntoNewerBuild, updateAsked ? 1500 : 0);
 });
 const { update_url: updateAddress = '' } = chrome.runtime.getManifest();
 if (updateAddress && !/(^|\.)google\.com\//.test(new URL(updateAddress).host + '/')) chrome.alarms.create('update-check', { periodInMinutes: 60 });
 
-// The menu entry tells what the check found until it is checked again.
+// A check from the menu shows on the button: turning arrows while it runs,
+// then what it found, with the version, for a few seconds; a new version
+// shows a moment before the extension switches to it. The menu entry says
+// the same until it is checked again.
 const CHECK_TITLE = 'Check for updates';
+let updateAsked = false;
 async function checkForUpdate({ asked = false } = {}) {
-  const { status, version } = await chrome.runtime.requestUpdateCheck().catch(() => ({ status: 'failed' }));
+  if (asked) {
+    updateAsked = true;
+    showMark('checking', 'Checking for updates');
+  }
+  // A check asked again soon after the last one can stay without an answer.
+  const { status, version } = await Promise.race([
+    chrome.runtime.requestUpdateCheck().catch(() => ({ status: 'failed' })),
+    new Promise((resolve) => setTimeout(resolve, 15_000, { status: 'unanswered' })),
+  ]);
   if (!asked) return;
-  const title = {
-    update_available: `Updating to ${version}`,
-    no_update: `Up to date (${runningVersion})`,
-    throttled: `Checked a moment ago (${runningVersion})`,
-  }[status] ?? `${CHECK_TITLE}: no answer`;
+  const [mark, title] = {
+    update_available: ['updating', `Updating to ${version}`],
+    no_update: ['current', `Up to date (${runningVersion})`],
+    throttled: ['waiting', `The browser lets it check again a little later (${runningVersion})`],
+    unanswered: ['waiting', `The browser has not answered yet (${runningVersion})`],
+  }[status] ?? ['failed', `Could not check for updates (${runningVersion})`];
+  await showMark(mark, title);
+  if (status !== 'update_available') clearMark(5000);
   chrome.contextMenus.update('check-updates', { title }).catch(() => {});
   setTimeout(() => chrome.contextMenus.update('check-updates', { title: CHECK_TITLE }).catch(() => {}), 60_000);
 }
