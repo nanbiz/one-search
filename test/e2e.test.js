@@ -485,9 +485,28 @@ async function filmOpening(browser, page, { slowdown = 1, film = 3000 } = {}) {
   // The screencast sends a first frame of the page as it is.
   await waitFor(() => frames.length > 0);
   await new Promise((resolve) => setTimeout(resolve, 200));
-  const pressed = Date.now();
-  pressShortcut(page);
-  await new Promise((resolve) => setTimeout(resolve, film));
+  // A press the CI runners give no access to the page opens the overlay as
+  // a tab instead; that try goes, and the shortcut is pressed again.
+  let pressed;
+  for (let attempt = 1; ; attempt++) {
+    pressed = Date.now();
+    pressShortcut(page);
+    const kind = await waitFor(async () => {
+      const targets = await browser.targets();
+      if (targets.some((info) => info.type === 'iframe' && info.url.includes('/src/overlay.html'))) return 'page';
+      if (targets.some((info) => info.url.includes('/src/overlay.html?mode=tab'))) return 'tab';
+      return null;
+    }, { timeout: 8_000 }).catch(() => null);
+    if (kind === 'page') break;
+    if (attempt === SHORTCUT_TRIES) throw new Error(`the shortcut was given no access to the page in ${SHORTCUT_TRIES} tries`);
+    for (const info of (await browser.targets()).filter((target) => target.url.includes('/src/overlay.html?mode=tab'))) {
+      await connection.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
+    }
+    await waitFor(async () => !(await overlayOpen(browser)));
+    await connection.send('Page.bringToFront', {}, page.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, film - (Date.now() - pressed))));
   await connection.send('Page.stopScreencast', {}, page.sessionId);
   stopFrames();
   stopAttach();
