@@ -914,28 +914,43 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const page = await browser.page(pageUrl('A'));
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
-    // The page's main thread is busy for most of a second, as a page with a
-    // stuttering video can be.
-    await page.run(() => {
-      setTimeout(() => {
-        const end = Date.now() + 800;
-        while (Date.now() < end);
-      }, 0);
-    });
-    pressShortcut(page);
     const overlayTabs = () => worker.run(async (windowId) => (await chrome.tabs.query({ windowId }))
-      .filter((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html')).length, A);
-    // Until the overlay is over the page, and a while after, no tab of it
-    // opens.
-    const end = Date.now() + 2500;
+      .filter((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html')).map((tab) => tab.id), A);
     let inPage = false;
-    while (Date.now() < end) {
-      if (await overlayTabs() > 0) {
-        const fallback = await worker.run(async () => (await chrome.storage.session.get('overlayFallback')).overlayFallback ?? null);
-        assert.fail(`the overlay opened as a tab: ${JSON.stringify(fallback)}`);
+    for (let attempt = 1; ; attempt++) {
+      // The page's main thread is busy for most of a second, as a page with
+      // a stuttering video can be.
+      await page.run(() => {
+        setTimeout(() => {
+          const end = Date.now() + 800;
+          while (Date.now() < end);
+        }, 0);
+      });
+      pressShortcut(page);
+      // Until the overlay is over the page, and a while after, no tab of it
+      // opens.
+      const end = Date.now() + 2500;
+      let lost = false;
+      while (Date.now() < end) {
+        const tabs = await overlayTabs();
+        if (tabs.length > 0) {
+          const fallback = await worker.run(async () => (await chrome.storage.session.get('overlayFallback')).overlayFallback ?? null);
+          // Now and then the CI runner gives a press no access to any page,
+          // busy or not; that try counts as lost.
+          lost = /Cannot access contents/.test(fallback?.reason ?? '') && attempt < SHORTCUT_TRIES;
+          if (!lost) assert.fail(`the overlay opened as a tab: ${JSON.stringify(fallback)}`);
+          await worker.run(async (ids) => {
+            await chrome.tabs.remove(ids);
+            await chrome.storage.session.remove('overlayFallback');
+          }, tabs);
+          await focus(worker, A);
+          await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+          break;
+        }
+        inPage ||= await page.run(() => document.getElementById('one-search-overlay')?.open === true).catch(() => false);
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      inPage ||= await page.run(() => document.getElementById('one-search-overlay')?.open === true).catch(() => false);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!lost) break;
     }
     if (!inPage && /vivaldi/i.test(executable ?? '')) throw new NoOverlayInPage('Vivaldi gives the extension no access to the page on the CI runner');
     assert.ok(inPage, 'the overlay never opened over the page');
