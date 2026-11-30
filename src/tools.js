@@ -95,7 +95,15 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   const frame = document.createElement('iframe');
   frame.src = `${chrome.runtime.getURL(path)}?${query}`;
   frame.allow = 'clipboard-write';
-  frame.style.cssText = 'all:initial;position:absolute;left:0;top:0;display:block;border:0;margin:0;padding:0;color-scheme:light dark;opacity:0';
+  frame.style.cssText = 'all:initial;position:absolute;left:0;top:0;width:100%;height:100%;display:block;border:0;margin:0;padding:0;color-scheme:light dark;opacity:0';
+  // The frame stays where it is put, as moving it would load it again; what
+  // reveals it as the box opens is the window around it (reveal below).
+  const frameWindow = document.createElement('div');
+  frameWindow.style.cssText = 'all:initial;position:absolute;left:0;top:0;width:100%;height:100%;display:block';
+  const frameLayer = document.createElement('div');
+  frameLayer.style.cssText = 'all:initial;position:absolute;left:0;top:0;display:block';
+  frameWindow.append(frame);
+  frameLayer.append(frameWindow);
   // The overlay's bar is drawn at once in the page, with what is typed in
   // it, so the overlay appears with the key press however long its own frame
   // takes to load on a busy page; the frame takes its place once it has drawn
@@ -129,7 +137,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     + '<span class="text"></span></div></div></div></div>';
   // Both are drawn at the size they have on a page that is not zoomed.
   const unzoom = (factor) => {
-    for (const layer of [shell, frame]) {
+    for (const layer of [shell, frameLayer]) {
       Object.assign(layer.style, { width: `${factor * 100}%`, height: `${factor * 100}%`, transform: factor === 1 ? 'none' : `scale(${1 / factor})`, transformOrigin: '0 0' });
     }
   };
@@ -230,13 +238,39 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // bar's place once it has drawn the first frame of that.
   let opening = null;
   let handing = false;
+  // While the bar opens, the frame shows as soon as it is ready, through a
+  // window over the box that opens with the bar: the window slides down and
+  // the frame inside it slides up as much, both transforms on the bar's own
+  // curve and clock, so the box's rows show as the edge reaches them. The
+  // bar stays underneath until the window stands open.
+  let revealing = null;
+  function reveal() {
+    dialog.dataset.revealedAt = String(Date.now());
+    const holder = shellRoot.querySelector('.holder');
+    const [left, top, width] = [holder.offsetLeft, holder.offsetTop, holder.offsetWidth];
+    const [layerWidth, layerHeight] = [frameLayer.clientWidth, frameLayer.clientHeight];
+    Object.assign(frameWindow.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${expect}px`, overflow: 'hidden', borderRadius: '15px' });
+    Object.assign(frame.style, { left: `${-left}px`, top: `${-top}px`, width: `${layerWidth}px`, height: `${layerHeight}px`, opacity: '1' });
+    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'both' };
+    const motions = [
+      frameWindow.animate([{ transform: `translateY(${bar - expect}px)` }, { transform: 'none' }], timing),
+      frame.animate([{ transform: `translateY(${expect - bar}px)` }, { transform: 'none' }], timing),
+    ];
+    for (const motion of motions) motion.currentTime = opening.currentTime;
+    revealing = Promise.all(motions.map((motion) => motion.finished)).catch(() => {}).then(() => {
+      Object.assign(frameWindow.style, { left: '0', top: '0', width: '100%', height: '100%', overflow: '', borderRadius: '' });
+      Object.assign(frame.style, { left: '0', top: '0', width: '100%', height: '100%' });
+      for (const motion of motions) motion.cancel();
+      shell.remove();
+    });
+  }
   function swapIn() {
     if (ready || !dialog.isConnected) return;
     ready = true;
     dialog.dataset.ready = '1';
     dialog.dataset.shownAt = String(Date.now());
     frame.style.opacity = '1';
-    shell.remove();
+    if (!revealing) shell.remove();
     show(true);
     frame.focus();
     release();
@@ -246,6 +280,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   function onMessage(event) {
     if (event.source !== frame.contentWindow) return;
     if (event.data === 'one-search:ready') {
+      if (opening?.playState === 'running') reveal();
       // The frame takes the bar's place once the bar has opened all the way:
       // two compositors started apart cannot be told to stand at the same
       // point of one motion. Meanwhile it opens its box unseen, told when
@@ -258,7 +293,8 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     }
     if (event.data === 'one-search:opening' && !handing) {
       handing = true;
-      (opening?.finished ?? Promise.resolve()).catch(() => {}).then(swapIn);
+      if (revealing) swapIn();
+      else (opening?.finished ?? Promise.resolve()).catch(() => {}).then(swapIn);
     }
     if (event.data === 'one-search:hide') {
       show(false);
@@ -289,7 +325,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // frame, which the browser would focus while it still loads; keys typed
   // until the frame takes the keyboard reach this page's listeners above.
   dialog.showModal();
-  dialog.append(shell, frame);
+  dialog.append(shell, frameLayer);
   const bar = shellRoot.querySelector('.box').offsetHeight;
   // A height from a taller window opens no further than this one leaves room.
   const holder = shellRoot.querySelector('.holder');
@@ -297,6 +333,9 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   if (expect > bar + 1) {
     const surface = shellRoot.querySelector('.window');
     surface.hidden = false;
+    // The bar's lower edge becomes the line between it and the rows, as in
+    // the overlay's box.
+    Object.assign(shellRoot.querySelector('.box').style, { borderBottomLeftRadius: '0', borderBottomRightRadius: '0' });
     surface.style.height = `${expect}px`;
     shellRoot.querySelector('.shade').style.height = `${expect}px`;
     const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'both' };

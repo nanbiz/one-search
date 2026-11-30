@@ -529,7 +529,13 @@ async function filmOpening(browser, page, { slowdown = 1, film = 3000 } = {}) {
     return { left, right, top, bottom, barBottom: bar.bottom };
   });
   const shownAt = Number(await page.run(() => document.getElementById('one-search-overlay')?.dataset.shownAt)) - pressed;
-  return { frame, box, pressed, shownAt, frames: frames.map(({ data, metadata }) => ({ image: decodePng(Buffer.from(data, 'base64')), metadata })) };
+  const revealedAt = Number(await page.run(() => document.getElementById('one-search-overlay')?.dataset.revealedAt ?? NaN)) - pressed;
+  if (process.env.ONE_SEARCH_FILM_DIR) {
+    for (const { data, metadata } of frames) {
+      await writeFile(join(process.env.ONE_SEARCH_FILM_DIR, `${String(Math.round(metadata.timestamp * 1000 - pressed)).padStart(5, '0')}.png`), Buffer.from(data, 'base64'));
+    }
+  }
+  return { frame, box, pressed, shownAt, revealedAt, frames: frames.map(({ data, metadata }) => ({ image: decodePng(Buffer.from(data, 'base64')), metadata })) };
 }
 
 // What each frame of a film shows, read off its pixels alone: whether the
@@ -1089,6 +1095,12 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       // with its rows there at once: they show in the first frame the
       // screencast catches once that has been drawn, a few frames on.
       assert.ok(shot.shownAt <= 600 * slowdown ** 0.5, `the overlay took the bar's place ${shot.shownAt} ms after the press`);
+      // Where the overlay was ready while the bar opened, it shows through
+      // the opening edge from then on, its rows with it.
+      if (Number.isFinite(shot.revealedAt)) {
+        const bare = shown.filter((frame) => frame.time >= shot.revealedAt + 67 * slowdown && frame.rows <= 200).map((frame) => frame.time);
+        assert.deepEqual(bare, [], `no rows though the overlay showed through the opening from ${shot.revealedAt} ms`);
+      }
       const drawn = shown.find((frame) => frame.time >= shot.shownAt + 100 * slowdown);
       assert.ok(!drawn || drawn.rows > 200, `no rows ${drawn?.time} ms after the press, though the overlay showed at ${shot.shownAt} ms`);
       // A frame in between: the screencast catches a frame every few
