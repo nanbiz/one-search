@@ -1878,6 +1878,15 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       const fades = () => frame.run(() => [document.getElementById('results').classList.contains('above'), document.getElementById('results').classList.contains('below')]);
       assert.deepEqual(await fades(), [false, count > 7]);
       if (count > 7) {
+        // The fade is a gradient laid over the list, with the surface's
+        // colour at the edge; the list itself has no mask, which would make
+        // the browser draw all its text soft.
+        const fade = await frame.run(() => {
+          const results = document.getElementById('results');
+          const after = getComputedStyle(results, '::after');
+          return { mask: getComputedStyle(results).maskImage, gradient: after.backgroundImage.startsWith('linear-gradient'), height: after.height };
+        });
+        assert.deepEqual(fade, { mask: 'none', gradient: true, height: '37px' });
         await frame.run(() => document.getElementById('results').scrollTo({ top: 1e5 }));
         await waitFor(async () => JSON.stringify(await fades()) === '[true,false]');
       }

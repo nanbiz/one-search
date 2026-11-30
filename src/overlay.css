@@ -23,7 +23,7 @@ body {
   height: 100%;
   background: transparent;
   color: var(--text);
-  font: 15px system-ui, sans-serif;
+  font: 16.5px system-ui, sans-serif;
 }
 
 /* Over a page the overlay sits centred a little above the middle,
@@ -36,8 +36,8 @@ body.frame {
 }
 
 body.frame #box {
-  margin-top: max(24px, calc(50vh - 180px));
-  width: min(66.6vw, 750px);
+  margin-top: max(24px, calc(50vh - 198px));
+  width: min(66.6vw, 825px);
   border: 1px solid transparent;
   border-radius: 15px;
 }
@@ -47,8 +47,8 @@ body.tab {
 }
 
 body.tab #box {
-  width: min(66.6vw, 750px);
-  margin: max(24px, calc(50vh - 180px)) auto 0;
+  width: min(66.6vw, 825px);
+  margin: max(24px, calc(50vh - 198px)) auto 0;
   border: 1px solid transparent;
   border-radius: 15px;
 }
@@ -93,13 +93,13 @@ body.tab #box {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 18px;
+  gap: 13px;
+  padding: 0 20px;
 }
 
 #bar img {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   flex: none;
 }
 
@@ -107,7 +107,7 @@ body.tab #box {
   box-sizing: border-box;
   flex: 1;
   min-width: 0;
-  padding: 16px 0;
+  padding: 18px 0;
   border: 0;
   outline: none;
   background: transparent;
@@ -120,7 +120,7 @@ body.tab #box {
 #hint {
   position: absolute;
   top: 50%;
-  right: 18px;
+  right: 20px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -168,38 +168,52 @@ body.tab #box {
 
 /* Seven rows and half of the next, so a list that goes on shows it. */
 #results {
-  --fade: 34px;
-  max-height: 343px;
+  --fade: 37px;
+  max-height: 382px;
   overflow-y: auto;
   scrollbar-width: none;
-  padding: 6px 0;
+  padding: 7px 0;
 }
 
-#results.below {
-  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent);
+/* At an edge it goes on past, the list fades into the surface under a
+   gradient laid over it. A mask on the list itself would draw it as a layer
+   of its own, where the browser renders text without its sharpening, so
+   every row would show soft. */
+#box:not(.numbers) #results.above::before,
+#box:not(.numbers) #results.below::after {
+  content: "";
+  position: sticky;
+  z-index: 1;
+  display: block;
+  height: var(--fade);
+  pointer-events: none;
 }
 
-#results.above {
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade));
+#box:not(.numbers) #results.above::before {
+  top: 0;
+  margin-bottom: calc(-1 * var(--fade));
+  background: linear-gradient(var(--surface), transparent);
 }
 
-#results.above.below {
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
+#box:not(.numbers) #results.below::after {
+  bottom: 0;
+  margin-top: calc(-1 * var(--fade));
+  background: linear-gradient(transparent, var(--surface));
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 13px;
   box-sizing: border-box;
-  height: var(--row, 45px);
-  padding: 0 18px;
+  height: var(--row, 50px);
+  padding: 0 20px;
   cursor: pointer;
 }
 
 .row img {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex: none;
 }
 
@@ -249,11 +263,11 @@ body.tab #box {
 .offer {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 14px 9px 18px;
+  gap: 11px;
+  padding: 10px 15px 10px 20px;
   border-top: 1px solid var(--line);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14.5px;
 }
 
 .offer[hidden] {
@@ -274,19 +288,19 @@ body.tab #box {
 }
 
 .offer .primary {
-  padding: 5px 12px;
+  padding: 6px 13px;
   background: var(--selected) !important;
   color: #fff !important;
 }
 
 .offer .dismiss {
-  padding: 4px 6px;
-  font-size: 15px !important;
+  padding: 4px 7px;
+  font-size: 16.5px !important;
 }
 
 .offer img {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .offer + .offer {

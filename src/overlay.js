@@ -573,11 +573,11 @@ function listingTabs() {
 // for as long as that fits: one column up to the window's height, then columns
 // wide enough for title and site, then lower rows. Only tabs that still do not
 // fit leave narrow columns of titles alone, with rows as low as it takes.
-const ROW_HEIGHTS = [45, 36];
-const FULL_WIDTH = 380;
-const TITLE_WIDTH = 170;
-const COMPACT_ROW_HEIGHT = 38;
-const MIN_ROW_HEIGHT = 22;
+const ROW_HEIGHTS = [50, 40];
+const FULL_WIDTH = 418;
+const TITLE_WIDTH = 187;
+const COMPACT_ROW_HEIGHT = 42;
+const MIN_ROW_HEIGHT = 24;
 const MAX_COLUMNS = 4;
 const EDGE = 24;
 const NUMBERS_PADDING = 18;
@@ -588,8 +588,8 @@ function numbersLayout(count) {
   const columnsOf = (wide) => Math.max(1, Math.min(MAX_COLUMNS, Math.floor(width / wide)));
   const placed = (columns, height, compact) => {
     const rows = Math.ceil(count / columns);
-    const top = Math.max(EDGE, Math.min(Math.max(EDGE, innerHeight / 2 - 180), innerHeight - EDGE - NUMBERS_PADDING - rows * height));
-    return { columns, rows, height, top, compact, width: columns === 1 ? '' : `${Math.min(width, columns * (compact ? 290 : 540))}px` };
+    const top = Math.max(EDGE, Math.min(Math.max(EDGE, innerHeight / 2 - 198), innerHeight - EDGE - NUMBERS_PADDING - rows * height));
+    return { columns, rows, height, top, compact, width: columns === 1 ? '' : `${Math.min(width, columns * (compact ? 319 : 594))}px` };
   };
   for (const height of ROW_HEIGHTS) {
     const columns = Math.ceil(count / Math.max(1, Math.floor(space / height)));
