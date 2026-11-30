@@ -879,11 +879,15 @@ function rowPlaces() {
 // top lies, how tall it began and how much it grows.
 let openingRun = null;
 
+// Whether the box is still opening out of its bar. An opening ends when it
+// is done, or early when the box's size changes meanwhile.
+const stillOpening = () => openingRun?.surface.playState === 'running';
+
 // A row or offer fades in as the growing edge reaches it. One a redraw puts
 // in while the box still opens fades in from where the opening has got to,
 // so no row shows ahead of the edge.
 function fadeInAsOpening(element) {
-  if (!openingRun || openingRun.surface.playState === 'finished') return;
+  if (!stillOpening()) return;
   const elapsed = openingRun.surface.currentTime ?? 0;
   const reach = Math.min(Math.max((element.getBoundingClientRect().bottom - openingRun.top - openingRun.start) / openingRun.growth, 0), 1);
   element.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }],
@@ -979,7 +983,7 @@ function glide(change, { opening = false, startedAt = null, from = 0 } = {}) {
   // Where the bar drawn in the page had opened all the way before this box
   // took its place, its rows fade in where they are.
   const appearing = (element) => {
-    if (opening && openingRun?.surface.playState !== 'finished') fadeInAsOpening(element);
+    if (opening && stillOpening()) fadeInAsOpening(element);
     else element.animate([{ opacity: 0 }, { opacity: 1 }], GLIDE);
   };
   for (const row of resultsList.querySelectorAll('.row')) {

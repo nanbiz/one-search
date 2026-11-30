@@ -803,6 +803,51 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.equal((await page.run(() => window.pageKeys)).replace(/[^a-z]/g, ''), '');
   });
 
+  // The box's size can change while it opens, as when the sites' searches
+  // arrive, which ends the opening early; the rows a key then draws show at
+  // once, as after any other opening, instead of fading in again.
+  overlayTest('a key typed after an opening its size cut short draws its rows at once', async (context) => {
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+    await focus(worker, A);
+    await waitFor(() => worker.run(async (id) => (await chrome.windows.getLastFocused()).id === id, A));
+    const page = await browser.page(pageUrl('A'));
+    await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+    await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+    const paused = await shortcutWithFrameHeld(page);
+    if (!paused) return context.skip('the shortcut gave no access to the page this time');
+    // In the first frame the opening draws, the box grows taller.
+    await current.browser.connection.send('Page.enable', {}, paused);
+    await current.browser.connection.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `addEventListener('DOMContentLoaded', () => {
+        const sheet = document.getElementById('sheet');
+        const box = document.getElementById('box');
+        const tick = () => {
+          if (sheet.getAnimations().length === 0) return requestAnimationFrame(tick);
+          box.style.minHeight = (box.offsetHeight + 60) + 'px';
+          window.grewWhileOpening = true;
+        };
+        requestAnimationFrame(tick);
+      });`,
+    }, paused);
+    await current.browser.connection.send('Runtime.runIfWaitingForDebugger', {}, paused);
+    const frame = await overlayFrame(browser);
+    await waitFor(() => frame.run(() => window.grewWhileOpening === true));
+    await waitFor(() => frame.run(() => document.getAnimations().length === 0));
+    await frame.run(() => { document.getElementById('box').style.minHeight = ''; });
+    for (const word of ['e', 'ex']) {
+      await frame.run((text) => {
+        const query = document.getElementById('query');
+        query.value = text;
+        query.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text.at(-1) }));
+      }, word);
+      const fading = await frame.run(() => [...document.querySelectorAll('#results .row')]
+        .filter((row) => row.getAnimations().some((animation) => animation.effect.getKeyframes().some((frame) => frame.opacity !== undefined))).length);
+      assert.equal(fading, 0, `rows fading in after typing "${word}"`);
+    }
+  });
+
   overlayTest('text pasted between the shortcut and the overlay being ready goes to its field, not to the page', async (context) => {
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
