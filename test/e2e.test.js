@@ -533,6 +533,9 @@ function readFilm({ box, pressed, frames }) {
     const middle = px((box.left + box.right) / 2);
     let top = null;
     for (let y = 0; y < image.height && top === null; y++) if (!isPage(image.at(middle, y))) top = y;
+    // The page as the backdrop shows it, and how far down a shadow darkens it.
+    const pageGreen = image.at(2, image.height - 3)[1];
+    let shadowBottom = null;
     let surfaceBottom = null;
     let contentBottom = null;
     let outside = 0;
@@ -543,6 +546,7 @@ function readFilm({ box, pressed, frames }) {
         const pixel = image.at(x, y);
         if (isSurface(pixel)) surface = true;
         else if (!isPage(pixel) && pixel[0] > 40) content = true;
+        else if (isPage(pixel) && pixel[1] < pageGreen - 12) shadowBottom = y;
       }
       if (surface) surfaceBottom = y;
       if (content) contentBottom = y;
@@ -560,6 +564,8 @@ function readFilm({ box, pressed, frames }) {
       surfaceBottom,
       contentBottom,
       outside,
+      // How far the shadow reaches below the surface, in the page's pixels.
+      shadow: surfaceBottom !== null && shadowBottom !== null ? Math.round((shadowBottom - surfaceBottom) / scale) : null,
     };
   });
 }
@@ -966,6 +972,10 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       assert.ok(after.length > 0, 'the screencast gave no frame after the press');
       // No frame without the page: no tab, no flash of black or grey.
       assert.deepEqual(after.filter((frame) => !frame.page).map((frame) => frame.time), []);
+      // The shadow follows the surface: it never reaches further below it
+      // than its own blur, as it would drawn at the box's full size under a
+      // box still opening.
+      assert.deepEqual(after.filter((frame) => frame.shadow > 90).map(({ time, shadow }) => ({ time, shadow })), []);
       // Nothing drawn past the surface, in any frame.
       assert.deepEqual(after.filter((frame) => frame.outside > 0).map(({ time, outside }) => ({ time, outside })), []);
       const shown = after.filter((frame) => frame.top !== null);

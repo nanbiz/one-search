@@ -102,8 +102,8 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // the same bar. It sits in a closed shadow root, out of the page's reach
   // and styles, and matches overlay.css's box and bar, with search.svg written
   // out in it. From the press it opens down to the height the box had when
-  // it last opened (expect), on the curve of the box's own opening, which the
-  // frame then goes on with from where it has got to: a surface of that height
+  // it last opened (expect), on the curve of the box's own opening, and the
+  // frame takes its place once it has opened all the way: a surface of that height
   // slides down from behind the bar, inside a window that ends at the bar's
   // top, and the shadow scales with it. Both are transforms, which the
   // compositor draws; a clip animated here stayed undrawn until it ended.
@@ -232,12 +232,11 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   function onMessage(event) {
     if (event.source !== frame.contentWindow) return;
     if (event.data === 'one-search:ready') {
-      escapeHeld.then(() => {
+      // Once the bar has opened all the way: two compositors started apart
+      // cannot be told to stand at the same point of one motion.
+      escapeHeld.then(() => opening?.finished.catch(() => {})).then(() => {
         if (!dialog.isConnected) return;
-        // When the bar began to open, read off its own animation, which
-        // starts with the first frame drawn rather than when it was made.
-        const start = opening && Date.now() - (opening.currentTime ?? 0);
-        frame.contentWindow.postMessage({ oneSearchStart: start || null, oneSearchFrom: start ? expect : 0 }, '*');
+        frame.contentWindow.postMessage({ oneSearchStart: opening ? Date.now() - 180 : null, oneSearchFrom: opening ? expect : 0 }, '*');
       });
     }
     if (event.data === 'one-search:opening' && !ready && dialog.isConnected) {
@@ -289,7 +288,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     surface.hidden = false;
     surface.style.height = `${expect}px`;
     shellRoot.querySelector('.shade').style.height = `${expect}px`;
-    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'forwards' };
+    const timing = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'both' };
     opening = surface.firstElementChild.animate([{ transform: `translateY(${bar - expect}px)` }, { transform: 'none' }], timing);
     shellRoot.querySelector('.shade').animate([{ transform: `scaleY(${bar / expect})` }, { transform: 'none' }], timing);
   }

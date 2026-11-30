@@ -819,7 +819,10 @@ let altEntered = false;
 // box's surface grows to its new size, so its corners and border keep their
 // shape, which scaling it would squash. The surface is a layer of its own that
 // nothing else is laid out by, so each frame of it costs little.
-const GLIDE = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' };
+// Each animation shows its first frame from when it is made until the
+// compositor starts it, rather than where it ends: started a frame apart, the
+// shadow would otherwise show at the box's full size under a box still shut.
+const GLIDE = { duration: 180, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'backwards' };
 const sheet = document.getElementById('sheet');
 const shade = document.getElementById('shade');
 
