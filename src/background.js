@@ -59,12 +59,14 @@ function createSwitchMenu() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: 'close-others', title: 'Close other tabs', enabled: on !== false, contexts: ['action'] });
     chrome.contextMenus.create({ id: 'on', type: 'checkbox', title: 'On', checked: on !== false, contexts: ['action'] });
+    updatable.then((yes) => yes && chrome.contextMenus.create({ id: 'check-updates', title: 'Check for updates', contexts: ['action'] }));
   });
 }
 chrome.runtime.onStartup.addListener(createSwitchMenu);
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'close-others' && tab && await switchRead && on) closeOtherTabs(tab);
   if (info.menuItemId === 'on') chrome.storage.local.set({ off: !info.checked });
+  if (info.menuItemId === 'check-updates') checkForUpdate({ asked: true });
 });
 chrome.storage.local.onChanged.addListener(({ off }) => {
   if (off) applySwitch(!off.newValue);
@@ -143,7 +145,10 @@ chrome.windows.onCreated.addListener(() => promptSetup(), normalWindows);
 // often as the browser allows keeps it running, so the overlay opens without
 // that start.
 chrome.alarms.create('keep-warm', { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(() => reloadIntoNewerBuild());
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === 'update-check') checkForUpdate();
+  else reloadIntoNewerBuild();
+});
 
 // A browser that loads the extension unpacked from a folder reads the files in
 // it once, at its start or a reload, and keeps running them while the system
@@ -155,6 +160,8 @@ chrome.alarms.onAlarm.addListener(() => reloadIntoNewerBuild());
 // reports, overlays drawn in pages included.
 const runningVersion = chrome.runtime.getManifest().version;
 const openOverlays = new Set();
+// A new version the browser has ready, from the update address below.
+let updateReady = false;
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'overlay') return;
   openOverlays.add(port);
@@ -164,12 +171,44 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 async function reloadIntoNewerBuild() {
+  if (openOverlays.size > 0) return;
+  if (updateReady) {
+    chrome.runtime.reload();
+    return;
+  }
   const onDisk = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })
     .then((response) => response.json()).then(({ version }) => version, () => null);
-  if (!onDisk || onDisk === runningVersion || openOverlays.size > 0) return;
+  if (!onDisk || onDisk === runningVersion) return;
   chrome.runtime.reload();
 }
 reloadIntoNewerBuild();
+
+// An extension installed from a package or the store updates from its update
+// address. The browser checks it every few hours and has a new version ready,
+// which runs once the extension reloads; it reloads once no overlay is open.
+// A package from the project's releases checks every hour, and the button's
+// menu checks at once. An unpacked extension updates from its folder (above).
+const updatable = chrome.management.getSelf().then((self) => self.installType === 'normal', () => false);
+chrome.runtime.onUpdateAvailable.addListener(() => {
+  updateReady = true;
+  reloadIntoNewerBuild();
+});
+const { update_url: updateAddress = '' } = chrome.runtime.getManifest();
+if (updateAddress && !/(^|\.)google\.com\//.test(new URL(updateAddress).host + '/')) chrome.alarms.create('update-check', { periodInMinutes: 60 });
+
+// The menu entry tells what the check found until it is checked again.
+const CHECK_TITLE = 'Check for updates';
+async function checkForUpdate({ asked = false } = {}) {
+  const { status, version } = await chrome.runtime.requestUpdateCheck().catch(() => ({ status: 'failed' }));
+  if (!asked) return;
+  const title = {
+    update_available: `Updating to ${version}`,
+    no_update: `Up to date (${runningVersion})`,
+    throttled: `Checked a moment ago (${runningVersion})`,
+  }[status] ?? `${CHECK_TITLE}: no answer`;
+  chrome.contextMenus.update('check-updates', { title }).catch(() => {});
+  setTimeout(() => chrome.contextMenus.update('check-updates', { title: CHECK_TITLE }).catch(() => {}), 60_000);
+}
 
 // Versions up to 1.1.14 kept a list of pinned tabs and a log about it.
 chrome.storage.local.remove(['pins', 'trace']).catch(() => {});

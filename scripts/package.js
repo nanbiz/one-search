@@ -4,6 +4,10 @@
 // at CHROME_PATH (google-chrome by default): a browser that installs
 // extensions from outside the store, such as Helium with "Handling of
 // extension MIME type requests" set to always prompt, installs it on opening.
+// With CRX_UPDATE_URL and CRX_CODEBASE it names that address as the one it
+// updates from, and writes dist/updates.xml for it, offering this version at
+// CRX_CODEBASE/one-search-<version>.crx. The zip names none: the store refuses
+// one.
 //
 // The service worker script is named after the version. Chromium keeps
 // running the worker it registered for an unpacked extension when the same
@@ -12,6 +16,7 @@
 // loaded unpacked would keep the old code. A new name is a new script, which
 // Chromium registers afresh, modules it imports included.
 import { execFileSync } from 'node:child_process';
+import { createHash, createPublicKey } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -40,6 +45,21 @@ console.log(archive);
 // The key signs the CRX and gives it its extension id, the same for every
 // version packed with it.
 if (process.env.CRX_KEY) {
+  const { CRX_UPDATE_URL: updateUrl, CRX_CODEBASE: codebase } = process.env;
+  if (updateUrl && codebase) {
+    const packed = JSON.parse(readFileSync(join(stage, 'manifest.json'), 'utf8'));
+    writeFileSync(join(stage, 'manifest.json'), `${JSON.stringify({ ...packed, update_url: updateUrl }, null, 2)}\n`);
+    // The extension id: the first half of the key's SHA-256, written a to p.
+    const der = createPublicKey(process.env.CRX_KEY).export({ type: 'spki', format: 'der' });
+    const id = createHash('sha256').update(der).digest('hex').slice(0, 32).replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+    writeFileSync(join(root, 'dist', 'updates.xml'), `<?xml version='1.0' encoding='UTF-8'?>
+<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
+  <app appid='${id}'>
+    <updatecheck codebase='${codebase}/one-search-${version}.crx' version='${version}' />
+  </app>
+</gupdate>
+`);
+  }
   const scratch = mkdtempSync(join(tmpdir(), 'one-search-crx-'));
   const key = join(scratch, 'key.pem');
   writeFileSync(key, process.env.CRX_KEY, { mode: 0o600 });
