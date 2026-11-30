@@ -265,7 +265,7 @@ async function overlayFrame(browser) {
   });
   // The box opens once the page has shown the frame and given it the
   // keyboard; text sent to the frame before then reaches no field.
-  await waitFor(() => frame.run(() => document.activeElement?.id === 'query' && !document.getElementById('box').classList.contains('opening')));
+  await waitFor(() => frame.run(() => document.documentElement.dataset.shown === '1' && document.activeElement?.id === 'query' && !document.getElementById('box').classList.contains('opening')));
   return frame;
 }
 

@@ -240,6 +240,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     show(true);
     frame.focus();
     release();
+    frame.contentWindow.postMessage('one-search:shown', '*');
     if (held) frame.contentWindow.postMessage({ oneSearchTyped: held }, '*');
   }
   function onMessage(event) {

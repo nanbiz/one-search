@@ -1380,6 +1380,11 @@ async function start() {
       requestAnimationFrame(() => requestAnimationFrame(() => window.parent.postMessage('one-search:opening', '*')));
     };
     window.addEventListener('message', onStart);
+    // Whether the page shows this frame and has given it the keyboard, read
+    // by the tests: the box stands open unseen before that.
+    window.addEventListener('message', (event) => {
+      if (event.source === window.parent && event.data === 'one-search:shown') document.documentElement.dataset.shown = '1';
+    });
   } else {
     openBox();
   }
