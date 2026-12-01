@@ -5,7 +5,7 @@
 // replaced, since the pages open on a work machine are the company's.
 
 // The project's public client key; it only allows sending events.
-const DSN = '';
+const DSN = 'https://633d4781957593638e7f1451163c972c@o4512527392440320.ingest.de.sentry.io/4512527396896848';
 // Sentry's free plan takes 5,000 events a month; a loop of errors must not
 // use them up.
 const PER_HOUR = 20;
