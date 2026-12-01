@@ -262,6 +262,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // curve and clock, so the box's rows show as the edge reaches them. The
   // bar stays underneath until the window stands open.
   let revealing = null;
+  let revealed = false;
   function reveal() {
     dialog.dataset.revealedAt = String(Date.now());
     const holder = shellRoot.querySelector('.holder');
@@ -279,7 +280,10 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
       Object.assign(frameWindow.style, { left: '0', top: '0', width: '100%', height: '100%', overflow: '', borderRadius: '' });
       Object.assign(frame.style, { left: '0', top: '0', width: '100%', height: '100%' });
       for (const motion of motions) motion.cancel();
-      shell.remove();
+      revealed = true;
+      // A frame slowed down may still show its box shut here; the bar stays
+      // under it until the frame has drawn its opening (swapIn).
+      if (ready) shell.remove();
     });
   }
   function swapIn() {
@@ -288,7 +292,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     dialog.dataset.ready = '1';
     dialog.dataset.shownAt = String(Date.now());
     frame.style.opacity = '1';
-    if (!revealing) shell.remove();
+    if (!revealing || revealed) shell.remove();
     show(true);
     frame.focus();
     release();
