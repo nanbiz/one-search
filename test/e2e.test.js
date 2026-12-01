@@ -937,6 +937,13 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
       await current.browser.connection.send('Browser.grantPermissions', { origin: new URL(pageUrl('A')).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
       await page.run(() => navigator.clipboard.writeText('example.org/early'));
+      // The page's script runs once the page is idle, which in a page opened
+      // just now can come after it reports itself loaded.
+      await waitFor(() => worker.run(async (url) => {
+        const [tab] = await chrome.tabs.query({ url });
+        const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => Array.isArray(globalThis.oneSearchEarly) });
+        return result === true;
+      }, pageUrl('A')));
       // The worker is busy for most of a second, as one woken from sleep on
       // a slow machine is.
       worker.run(() => {
