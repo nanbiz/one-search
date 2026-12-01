@@ -32,8 +32,20 @@ const unshared = browserSharesPins ? 'the browser adds pinned tabs of its own' :
 const STARTUP_TIMEOUT_MS = 30_000;
 
 // The pages opened in the tests: every path is a page titled after itself.
+// What the extension sent to Sentry, each an envelope's event.
+const sentryEvents = [];
 const server = createServer((request, response) => {
   const name = decodeURIComponent(new URL(request.url, 'http://localhost').pathname.slice(1));
+  if (/^api\/\d+\/envelope\/$/.test(name) && request.method === 'POST') {
+    let body = '';
+    request.on('data', (chunk) => { body += chunk; });
+    request.on('end', () => {
+      sentryEvents.push(JSON.parse(body.split('\n')[2]));
+      response.writeHead(200, { 'access-control-allow-origin': '*' });
+      response.end('{}');
+    });
+    return;
+  }
   // A site behind a login, as a GitHub Enterprise Server: the page sets the
   // session and declares its search, whose description only the session
   // gets, anyone else being answered with the login page.
@@ -2551,6 +2563,34 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
         }
       }
     }), { numRuns: Number(process.env.ONE_SEARCH_RUNS ?? 12), seed });
+  });
+
+  test('errors and a daily summary of opening times reach Sentry, with no page address in them', async () => {
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    sentryEvents.length = 0;
+    await worker.run((dsn) => chrome.storage.local.set({ reportDsn: dsn, timingsReportedAt: 0 }), `http://key@${new URL(origin).host}/7`);
+    const frame = await pressOverlayShortcut(browser, 'A');
+    await frame.run(() => setTimeout(() => { throw new Error(`no answer from ${location.protocol === 'chrome-extension:' ? 'https://intranet.example.com/jira/BUG-1' : ''}`); }));
+    await waitFor(() => sentryEvents.some((event) => event.level === 'error'));
+    const error = sentryEvents.find((event) => event.level === 'error');
+    assert.equal(error.exception.values[0].value, 'no answer from <address>');
+    assert.equal(error.tags.where, 'overlay');
+    await frame.press('Escape', { wait: false });
+    await waitFor(async () => !(await overlayOpen(browser)));
+    // The summary goes once openings were noted, at most once a day.
+    for (let round = 0; round < 2; round++) {
+      await pressOverlayShortcut(browser, 'A');
+      const opened = await overlayFrame(browser);
+      await opened.press('Escape', { wait: false });
+      await waitFor(async () => !(await overlayOpen(browser)));
+    }
+    await waitFor(() => sentryEvents.some((event) => event.level === 'info'));
+    const summary = sentryEvents.filter((event) => event.level === 'info');
+    assert.equal(summary.length, 1);
+    assert.ok(summary[0].extra.steps.injected, JSON.stringify(summary[0].extra));
+    const sent = JSON.stringify(sentryEvents);
+    assert.ok(!sent.includes('127.0.0.1') && !sent.includes('intranet'), sent);
   });
 
   overlayTest('once put on Ctrl+T, Ctrl+T opens the overlay and no tab', async (context) => {

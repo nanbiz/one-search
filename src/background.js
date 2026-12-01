@@ -1,3 +1,4 @@
+import { reportError, reportTimings } from './report.js';
 import { shortcutsSet } from './shortcut.js';
 import { closeOtherTabs, overlayHeight, overlayReady, replaceNewTab, toggleOverlay } from './tools.js';
 import { learnTextBox, pageLoaded, tabGone, typeInto } from './type-into-worker.js';
@@ -203,6 +204,10 @@ chrome.windows.onCreated.addListener(() => promptSetup(), normalWindows);
 // for the next event, which a shortcut arriving then waits for; an alarm as
 // often as the browser allows keeps it running, so the overlay opens without
 // that start.
+// What fails in the worker reaches Sentry from the test builds (report.js).
+self.addEventListener('error', (event) => reportError(event.error ?? event.message, 'worker'));
+self.addEventListener('unhandledrejection', (event) => reportError(event.reason, 'worker'));
+
 chrome.alarms.create('keep-warm', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name === 'keep-warm') reloadIntoNewerBuild();
@@ -299,6 +304,7 @@ chrome.permissions.onAdded.addListener(() => keepLearningSearch().catch(() => {}
 chrome.permissions.onRemoved.addListener(() => keepLearningSearch().catch(() => {}));
 keepLearningSearch().catch(() => {});
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'reportError' && sender.id === chrome.runtime.id) reportError(message.error, message.where ?? 'page');
   if (message?.type === 'openSearch' && sender.tab && sender.frameId === 0 && typeof message.href === 'string') {
     learnSearch(sender.url, message.href).then(respond, () => respond(null));
     return true;
@@ -307,7 +313,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message?.type === 'textBox' && sender.tab && sender.frameId === 0) learnTextBox(sender.url).catch(() => {});
   if (message?.type === 'typeInto' && sender.id === chrome.runtime.id && sender.url?.startsWith('chrome-extension://')) typeInto(message).catch(() => {});
   if (message?.type === 'openSetup') openSetup(message.windowId);
-  if (message?.type === 'overlayReady') overlayReady(message.tabId, message.steps);
+  if (message?.type === 'overlayReady') {
+    overlayReady(message.tabId, message.steps);
+    reportTimings();
+  }
   if (message?.type === 'overlayHeight') overlayHeight(message.height);
   if (message?.type === 'closeOtherTabs') {
     chrome.tabs.get(message.tabId).then((tab) => closeOtherTabs(tab)).catch(() => {});

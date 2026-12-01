@@ -3,6 +3,11 @@ import { browserPages, quickActions } from './quick-actions.js';
 import { chatSearch } from './chat-search.js';
 import { shortcutsSet } from './shortcut.js';
 
+// What fails on this page goes to the worker, which reports it (report.js).
+const forwardError = (error) => chrome.runtime.sendMessage({ type: 'reportError', where: 'overlay', error: { name: error?.name, message: String(error?.message ?? error), stack: error?.stack } }).catch(() => {});
+window.addEventListener('error', (event) => forwardError(event.error ?? event.message));
+window.addEventListener('unhandledrejection', (event) => forwardError(event.reason));
+
 // When this script began, for the opening's timings.
 const scriptRan = Date.now();
 

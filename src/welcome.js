@@ -1,5 +1,10 @@
 import { editShortcut, isCtrlL, isCtrlT, overlayShortcut, shortcutsSet } from './shortcut.js';
 
+// What fails on this page goes to the worker, which reports it (report.js).
+const forwardError = (error) => chrome.runtime.sendMessage({ type: 'reportError', where: 'welcome', error: { name: error?.name, message: String(error?.message ?? error), stack: error?.stack } }).catch(() => {});
+window.addEventListener('error', (event) => forwardError(event.error ?? event.message));
+window.addEventListener('unhandledrejection', (event) => forwardError(event.reason));
+
 // The setup page. Opened once after installation it has each thing the
 // extension can be given in one place: pages, history and bookmarks in one
 // browser dialog, and Ctrl+T, Ctrl+L and local files, which only the user can
