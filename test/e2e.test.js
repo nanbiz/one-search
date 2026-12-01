@@ -1916,7 +1916,8 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     // What a browser that keeps Ctrl+T for itself, like Vivaldi, does on it.
     const created = await worker.run(async (windowId) => (await chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: false })).id, A);
     await waitFor(async () => (await worker.run((id) => chrome.tabs.get(id).then(() => true, () => false), created)) === false);
-    assert.equal((await tabsIn(worker, A)).length, 1);
+    const left = await tabsIn(worker, A);
+    assert.equal(left.length, 1, `tabs left: ${JSON.stringify(left.map((tab) => tab.pendingUrl || tab.url))}`);
   });
 
   test('the browser\'s own new tab becomes the overlay with the keyboard in its bar', async () => {
