@@ -124,7 +124,7 @@ chrome.runtime.onStartup.addListener(createSwitchMenu);
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'close-others' && tab && await switchRead && on) closeOtherTabs(tab);
   if (info.menuItemId === 'on') chrome.storage.local.set({ off: !info.checked });
-  if (info.menuItemId === 'check-updates') checkForUpdate({ asked: true });
+  if (info.menuItemId === 'check-updates') checkForUpdate();
 });
 chrome.storage.local.onChanged.addListener(({ off }) => {
   if (off) applySwitch(!off.newValue);
@@ -205,8 +205,7 @@ chrome.windows.onCreated.addListener(() => promptSetup(), normalWindows);
 // that start.
 chrome.alarms.create('keep-warm', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === 'update-check') checkForUpdate();
-  else reloadIntoNewerBuild();
+  if (name === 'keep-warm') reloadIntoNewerBuild();
 });
 
 // A browser that loads the extension unpacked from a folder reads the files in
@@ -245,37 +244,43 @@ reloadIntoNewerBuild();
 // An extension installed from a package or the store updates from its update
 // address. The browser checks it every few hours and has a new version ready,
 // which runs once the extension reloads; it reloads once no overlay is open.
-// A package from the project's releases checks every hour, and the button's
-// menu checks at once. An unpacked extension updates from its folder (above).
+// The button's menu checks at once. An unpacked extension updates from its
+// folder (above).
 const updatable = chrome.management.getSelf().then((self) => self.installType === 'normal', () => false);
 chrome.runtime.onUpdateAvailable.addListener(() => {
   updateReady = true;
   setTimeout(reloadIntoNewerBuild, updateAsked ? 1500 : 0);
 });
-const { update_url: updateAddress = '' } = chrome.runtime.getManifest();
-if (updateAddress && !/(^|\.)google\.com\//.test(new URL(updateAddress).host + '/')) chrome.alarms.create('update-check', { periodInMinutes: 60 });
+// Versions up to 1.2.0.212 checked every hour themselves, which spent the
+// one check the browser allows every few hours (below) before a click could.
+chrome.alarms.clear('update-check').catch(() => {});
 
 // A check from the menu shows on the button: turning arrows while it runs,
 // then what it found, with the version, for a few seconds; a new version
 // shows a moment before the extension switches to it. The menu entry says
 // the same until it is checked again.
+// The browser answers one check every five hours, counted from the last
+// that reached the update address, and forgets that when it restarts, as
+// session storage does; until then it refuses, and the menu says when the
+// next check can go.
 const CHECK_TITLE = 'Check for updates';
+const CHECK_PAUSE_MS = 5 * 60 * 60 * 1000;
 let updateAsked = false;
-async function checkForUpdate({ asked = false } = {}) {
-  if (asked) {
-    updateAsked = true;
-    showMark('checking', 'Checking for updates');
-  }
+async function checkForUpdate() {
+  updateAsked = true;
+  showMark('checking', 'Checking for updates');
   // A check asked again soon after the last one can stay without an answer.
   const { status, version } = await Promise.race([
     chrome.runtime.requestUpdateCheck().catch(() => ({ status: 'failed' })),
     new Promise((resolve) => setTimeout(resolve, 15_000, { status: 'unanswered' })),
   ]);
-  if (!asked) return;
+  if (status === 'no_update' || status === 'update_available') await chrome.storage.session.set({ updateCheckedAt: Date.now() });
+  const { updateCheckedAt } = await chrome.storage.session.get('updateCheckedAt');
+  const next = updateCheckedAt && new Date(updateCheckedAt + CHECK_PAUSE_MS).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const [mark, title] = {
     update_available: ['updating', `Updating to ${version}`],
     no_update: ['current', `Up to date (${runningVersion})`],
-    throttled: ['waiting', `The browser lets it check again a little later (${runningVersion})`],
+    throttled: ['waiting', next ? `Checked already; next check from ${next} (${runningVersion})` : `Checked already; try again in a few hours (${runningVersion})`],
     unanswered: ['waiting', `The browser has not answered yet (${runningVersion})`],
   }[status] ?? ['failed', `Could not check for updates (${runningVersion})`];
   await showMark(mark, title);
