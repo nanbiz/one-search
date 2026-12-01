@@ -1,0 +1,10 @@
+{
+  "about": "Real inputs the extension met, with the reading expected from them and the test that replays them.",
+  "rows": [
+    { "input": "a Windows path as a file manager copies it (share, quoted, any drive)", "expected": "read as a local file and opened", "test": "a path as a file manager gives it reads as a local file and opens" },
+    { "input": "a German browser naming the shortcut Strg+T", "expected": "recognised as Ctrl+T, no setup offered", "test": "a browser in German, where Ctrl+T reads Strg+T, offers no setup once the overlay is on Ctrl+T and Ctrl+L" },
+    { "input": "Ctrl+L on a search results page", "expected": "the site's search with its term in the field", "test": "Ctrl+L on a search results page holds the site's search with its term, and the edited term searches in that tab" },
+    { "input": "typed letters that only appear in order in a browser page's name", "expected": "that page comes after the search", "test": "a browser page whose name only holds the typed letters in order comes after the search" },
+    { "input": "typed text starting a visited site's name, e.g. photos.go", "expected": "the visited site comes first, not an address guess", "test": null }
+  ]
+}

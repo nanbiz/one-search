@@ -1,0 +1,24 @@
+{
+  "about": "Every call to something the extension does not control, with what happens in each of six cases. 'n/a' marks a case that cannot happen for that call; 'undecided' a case nobody has decided; 'code' what the code does there today.",
+  "cases": ["never answers", "answers twice", "too late", "empty or broken", "stops halfway", "at the same time as another"],
+  "rows": [
+    { "call": "chrome.scripting.executeScript(toggleInPage) on the page", "where": "src/tools.js",
+      "cases": { "never answers": "the overlay opens over the page once it is free, never as a tab (test: over a page busy for most of a second)", "answers twice": "n/a", "too late": "same as never answers", "empty or broken": "on a page the browser keeps to itself the overlay opens as a tab beside it (test)", "stops halfway": "undecided", "at the same time as another": "two quick presses open one overlay (test)" } },
+    { "call": "chrome.runtime.requestUpdateCheck", "where": "src/background.js",
+      "cases": { "never answers": "after 15 s the button shows the check failed", "answers twice": "n/a", "too late": "undecided", "empty or broken": "throttled: the button says when the next check can go; failed: failed mark", "stops halfway": "n/a", "at the same time as another": "undecided" } },
+    { "call": "fetch to Sentry", "where": "src/report.js",
+      "cases": { "never answers": "dropped; reports are best effort", "answers twice": "n/a", "too late": "dropped", "empty or broken": "dropped", "stops halfway": "dropped", "at the same time as another": "each report on its own" } },
+    { "call": "chrome.history.search", "where": "src/overlay.js",
+      "cases": { "never answers": "undecided", "answers twice": "n/a", "too late": "undecided", "empty or broken": "undecided", "stops halfway": "n/a", "at the same time as another": "undecided" } },
+    { "call": "chrome.bookmarks.getTree", "where": "src/overlay.js",
+      "cases": { "never answers": "undecided", "answers twice": "n/a", "too late": "undecided", "empty or broken": "no bookmarks offered", "stops halfway": "n/a", "at the same time as another": "n/a" } },
+    { "call": "fetch of a site's search description", "where": "src/site-search.js, src/learn-search.js",
+      "cases": { "never answers": "undecided", "answers twice": "n/a", "too late": "undecided", "empty or broken": "undecided", "stops halfway": "undecided", "at the same time as another": "undecided" } },
+    { "call": "chrome.search.query", "where": "src/overlay.js",
+      "cases": { "never answers": "undecided", "answers twice": "n/a", "too late": "undecided", "empty or broken": "undecided", "stops halfway": "n/a", "at the same time as another": "n/a" } },
+    { "call": "chrome.permissions.request", "where": "src/overlay.js, src/welcome.js",
+      "cases": { "never answers": "n/a", "answers twice": "n/a", "too late": "n/a", "empty or broken": "refused: the offer stays (test: the welcome page asks for pages, history and bookmarks in one dialog)", "stops halfway": "n/a", "at the same time as another": "undecided" } },
+    { "call": "typing into a site's page (type-into-worker)", "where": "src/type-into-worker.js",
+      "cases": { "never answers": "page must arrive within 60 s, its box within 15 s; then undecided what the user sees", "answers twice": "undecided", "too late": "undecided", "empty or broken": "undecided", "stops halfway": "undecided", "at the same time as another": "undecided" } }
+  ]
+}
