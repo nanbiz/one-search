@@ -1927,7 +1927,10 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
   // shortcut, and either may reach the extension first. Whichever does, one
   // overlay opens, over the page or in place of the New Tab page, and no New
   // Tab page stays.
-  overlayTest('a New Tab page opened by the same key press as the overlay closes again', async () => {
+  overlayTest('a New Tab page opened by the same key press as the overlay closes again', async (context) => {
+    // Edge hands a Ctrl+T it gave to the extension over whole and opens no
+    // New Tab page of its own, so the case cannot arise there.
+    if (/edge/i.test(executable ?? '')) return context.skip('Edge opens no New Tab page of its own on a key it gave the extension');
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
     await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
@@ -1935,13 +1938,18 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const page = await browser.page(pageUrl('A'));
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await pressShortcut(page);
-    const created = await worker.run(async (windowId) => (await chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: true })).id, A);
-    await waitFor(async () => (await worker.run((id) => chrome.tabs.get(id).then(() => true, () => false), created)) === false);
+    await worker.run(async (windowId) => chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: true }), A);
+    // Edge turns that same tab into the overlay, others close it; either way
+    // no New Tab page stays.
+    const newTab = /^[a-z]+:\/\/(newtab|new-tab-page|startpage|vivaldi-webui\/startpage)/;
+    await waitFor(async () => !(await tabsIn(worker, A)).some((tab) => newTab.test(tab.pendingUrl || tab.url))).catch(async (error) => {
+      throw new Error(`${error.message}; tabs: ${JSON.stringify((await tabsIn(worker, A)).map((tab) => [tab.pendingUrl || tab.url, tab.active]))}`);
+    });
     await waitFor(() => overlayOpen(browser));
     await new Promise((resolve) => setTimeout(resolve, 600));
     const left = (await tabsIn(worker, A)).map((tab) => tab.pendingUrl || tab.url);
     const overlays = (await browser.targets()).filter((info) => info.url.includes('/src/overlay.html')).map((info) => info.url);
-    assert.ok(!left.some((url) => /^[a-z]+:\/\/(newtab|new-tab-page|startpage|vivaldi-webui\/startpage)/.test(url)), `tabs left: ${JSON.stringify(left)}`);
+    assert.ok(!left.some((url) => newTab.test(url)), `tabs left: ${JSON.stringify(left)}`);
     assert.equal(overlays.length, 1, `overlays: ${JSON.stringify(overlays)}, tabs left: ${JSON.stringify(left)}`);
   });
 
