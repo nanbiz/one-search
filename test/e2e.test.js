@@ -1922,14 +1922,29 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.equal(await again.run(() => document.getElementById('history').hidden), true);
   });
 
+  // What a browser that keeps Ctrl+T for itself, like Vivaldi, does on the
+  // key: it opens its own New Tab page at the same moment, not once the
+  // overlay has opened, which on a slow machine can be past the window that
+  // ties the two to one press.
   overlayTest('a New Tab page opened by the same key press as the overlay closes again', async () => {
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
-    await pressOverlayShortcut(browser, 'A');
-    // What a browser that keeps Ctrl+T for itself, like Vivaldi, does on it.
+    await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+    await focus(worker, A);
+    const page = await browser.page(pageUrl('A'));
+    await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+    await pressShortcut(page);
     const created = await worker.run(async (windowId) => (await chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: false })).id, A);
     await waitFor(async () => (await worker.run((id) => chrome.tabs.get(id).then(() => true, () => false), created)) === false);
+    await waitFor(() => overlayOpen(browser));
+    await new Promise((resolve) => setTimeout(resolve, 600));
     const left = await tabsIn(worker, A);
+    // The overlay opens as a tab where the shortcut was given no access to
+    // the page; the New Tab page is gone all the same.
+    if (left.some((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html?mode=tab&closes=1'))) {
+      assert.ok(!left.some((tab) => /newtab|startpage/.test(tab.pendingUrl || tab.url)), JSON.stringify(left.map((tab) => tab.pendingUrl || tab.url)));
+      throw new NoOverlayInPage('the key was given no access to the page');
+    }
     assert.equal(left.length, 1, `tabs left: ${JSON.stringify(left.map((tab) => tab.pendingUrl || tab.url))}`);
   });
 
