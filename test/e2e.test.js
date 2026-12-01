@@ -2536,6 +2536,33 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       }
       toString() { return 'Escape'; }
     }
+    Type.prototype.event = 'letter';
+    Backspace.prototype.event = 'backspace';
+    AltTap.prototype.event = 'alt-tap';
+    AltHold.prototype.event = 'alt-hold';
+    Escape.prototype.event = 'escape';
+    // The spec's state and event table is the oracle: a key whose cell is
+    // still undecided is not pressed, and after every other key the overlay
+    // must stand in the state the cell's row names as next.
+    const spec = JSON.parse(await readFile(join(extensionPath, 'spec', 'state-event.json'), 'utf8'));
+    const cellOf = (model) => ({ field: model.selected ? 'address' : model.text ? 'typed' : 'empty', numbers: model.numbers ? 'on' : 'off', site: 'off' });
+    const rowFor = (model, event) => {
+      const cell = cellOf(model);
+      return spec.rows.find((row) => row.event === event && Object.entries(row.when).every(([mode, value]) => cell[mode] === value));
+    };
+    const expectNext = async (row, steps) => {
+      const where = `after ${steps.join(', ')} (spec: ${JSON.stringify(row.when)} + ${row.event})`;
+      if (row.next === 'closes') {
+        assert.equal(await overlayOpen(browser), false, `the overlay stayed open ${where}`);
+        return;
+      }
+      const now = await look(real.frame);
+      if (row.next.numbers) assert.equal(now.numbers ? 'on' : 'off', row.next.numbers, `number mode ${where}`);
+      if (row.next.field && !now.numbers) {
+        const field = now.value === '' ? 'empty' : now.start === 0 && now.end === now.value.length && now.end > 0 && row.next.field === 'address' ? 'address' : 'typed';
+        assert.equal(field, row.next.field, `the field ${where}: ${JSON.stringify(now)}`);
+      }
+    };
     const invariants = async (model, steps) => {
       if (!model.open) return;
       const now = await look(real.frame);
@@ -2569,8 +2596,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
         for (const command of [new Open(how), ...keys, new Escape()]) {
           // Typing is off in number mode, where a letter picks a tab.
           if (!command.check(model)) continue;
+          const row = command.event && rowFor(model, command.event);
+          if (row?.then === 'undecided') continue;
           await command.run(model);
           steps.push(String(command));
+          if (row?.next) await expectNext(row, steps);
           await invariants(model, steps);
         }
       }

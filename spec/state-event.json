@@ -1,55 +1,391 @@
 {
-  "about": "The overlay's own modes against the keys it meets, with the expected result per cell. A row's 'when' names the modes it applies to; a mode it leaves out applies in all its values. 'undecided' marks a cell the user has not decided; 'code' says what the code does there today. 'test' names the e2e test that checks the row.",
+  "about": "The overlay's own modes against the keys it meets, with the expected result per cell. A row's 'when' names the modes it applies to; a mode it leaves out applies in all its values. 'undecided' marks a cell the user has not decided; 'code' says what the code does there today. 'test' names the e2e test that checks the row. 'next' is the state that follows, in the table's own modes, which the random-sequence test checks after every step; 'closes' means the overlay is gone.",
   "modes": {
-    "field": ["empty", "typed", "address"],
-    "numbers": ["off", "on"],
-    "site": ["off", "on"]
+    "field": [
+      "empty",
+      "typed",
+      "address"
+    ],
+    "numbers": [
+      "off",
+      "on"
+    ],
+    "site": [
+      "off",
+      "on"
+    ]
   },
   "impossible": [
-    { "field": "address", "site": "on", "why": "Ctrl+L on a search page opens with the site's search and its term, which is field typed" }
+    {
+      "field": "address",
+      "site": "on",
+      "why": "Ctrl+L on a search page opens with the site's search and its term, which is field typed"
+    }
   ],
-  "events": ["letter", "digit", "backspace", "paste", "alt-tap", "alt-hold", "alt-key", "arrow", "enter", "tab", "escape"],
+  "events": [
+    "letter",
+    "digit",
+    "backspace",
+    "paste",
+    "alt-tap",
+    "alt-hold",
+    "alt-key",
+    "arrow",
+    "enter",
+    "tab",
+    "escape"
+  ],
   "rows": [
-    { "when": { "numbers": "on" }, "event": "letter", "then": "picks the tab with that key, if one has it", "test": "a tap on Alt turns typing off, and a tab's key alone picks it" },
-    { "when": { "numbers": "on" }, "event": "digit", "then": "picks the tab with that key; 0 starts a two-digit key", "test": "a tap on Alt turns typing off, and a tab's key alone picks it" },
-    { "when": { "numbers": "on" }, "event": "alt-tap", "then": "typing back on, the field with its text and the keyboard", "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back" },
-    { "when": { "numbers": "on" }, "event": "alt-hold", "then": "typing back on once let go, the field with its text and the keyboard", "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back" },
-    { "when": {}, "event": "alt-key", "then": "picks the tab with that key", "test": "Alt with a tab's key picks it while typing" },
-    { "when": { "numbers": "on" }, "event": "arrow", "then": "moves through the tabs from the current one", "test": "the arrows start from the current tab, also with Alt held, and keep the row they reached once Alt is let go" },
-    { "when": { "numbers": "on" }, "event": "enter", "then": "picks the row the arrows reached; nothing before", "test": null },
-    { "when": {}, "event": "escape", "then": "closes the overlay; what was typed comes back when it opens again", "test": "the shortcut opens the overlay over the page without a tab, and Escape closes it" },
-    { "when": { "numbers": "on" }, "event": "backspace", "then": "undecided", "code": "deletes a letter in the hidden field" },
-    { "when": { "numbers": "on" }, "event": "paste", "then": "undecided", "code": "pastes into the hidden field" },
-    { "when": { "numbers": "on" }, "event": "tab", "then": "undecided", "code": "the browser moves the keyboard to the next control" },
-
-    { "when": { "numbers": "off" }, "event": "alt-tap", "then": "number mode: the window's tabs with their keys, the field hidden", "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back" },
-    { "when": { "numbers": "off" }, "event": "alt-hold", "then": "the keys show while held; typing back on once let go", "test": "holding Alt shows the tabs' keys at once; tapped they stay, held a while or with another key typing comes back" },
-
-    { "when": { "numbers": "off", "field": "empty" }, "event": "letter", "then": "typed into the field, results follow", "test": "letters typed between the shortcut and the overlay being ready go to its field, not to the page" },
-    { "when": { "numbers": "off", "field": "empty" }, "event": "digit", "then": "typed into the field, results follow", "test": null },
-    { "when": { "numbers": "off", "field": "empty" }, "event": "paste", "then": "pasted into the field, results follow", "test": "text pasted between the shortcut and the overlay being ready goes to its field, not to the page" },
-    { "when": { "numbers": "off", "field": "empty", "site": "off" }, "event": "backspace", "then": "nothing", "test": null },
-    { "when": { "numbers": "off", "field": "empty", "site": "on" }, "event": "backspace", "then": "leaves the site search", "test": null },
-    { "when": { "numbers": "off", "field": "empty" }, "event": "arrow", "then": "into the tab list from the current tab", "test": "the arrows start from the current tab, also with Alt held, and keep the row they reached once Alt is let go" },
-    { "when": { "numbers": "off", "field": "empty" }, "event": "enter", "then": "picks the row the arrows reached; nothing before", "test": null },
-    { "when": { "numbers": "off", "field": "empty" }, "event": "tab", "then": "undecided", "code": "the browser moves the keyboard to the next control" },
-
-    { "when": { "numbers": "off", "field": "typed" }, "event": "letter", "then": "added to the field, results follow", "test": "whatever keys come in whatever order, the overlay keeps something in its box, and its field the keyboard and what was typed" },
-    { "when": { "numbers": "off", "field": "typed" }, "event": "digit", "then": "added to the field, results follow", "test": null },
-    { "when": { "numbers": "off", "field": "typed" }, "event": "paste", "then": "added to the field, results follow", "test": null },
-    { "when": { "numbers": "off", "field": "typed" }, "event": "backspace", "then": "removes the filled-in rest first, else the last letter", "test": "whatever keys come in whatever order, the overlay keeps something in its box, and its field the keyboard and what was typed" },
-    { "when": { "numbers": "off", "field": "typed" }, "event": "arrow", "then": "moves the selection through the results", "test": null },
-    { "when": { "numbers": "off", "field": "typed", "site": "off" }, "event": "enter", "then": "opens the selected row", "test": "an address typed in the overlay opens in a new tab" },
-    { "when": { "numbers": "off", "field": "typed", "site": "on" }, "event": "enter", "then": "searches that site for the text", "test": "Tab on a site with a search of its own searches that site" },
-    { "when": { "numbers": "off", "field": "typed", "site": "off" }, "event": "tab", "then": "on a site with a search of its own: searches that site; otherwise the browser moves the keyboard", "test": "Tab on a site with a search of its own searches that site" },
-    { "when": { "numbers": "off", "field": "typed", "site": "on" }, "event": "tab", "then": "undecided", "code": "the browser moves the keyboard to the next control" },
-
-    { "when": { "numbers": "off", "field": "address" }, "event": "letter", "then": "replaces the address", "test": "Ctrl+L opens the overlay holding the page's address, selected and alone, and a new address opens in that tab" },
-    { "when": { "numbers": "off", "field": "address" }, "event": "digit", "then": "replaces the address", "test": null },
-    { "when": { "numbers": "off", "field": "address" }, "event": "paste", "then": "replaces the address", "test": null },
-    { "when": { "numbers": "off", "field": "address" }, "event": "backspace", "then": "undecided", "code": "empties the field and lists the tabs" },
-    { "when": { "numbers": "off", "field": "address" }, "event": "arrow", "then": "undecided", "code": "moves a selection in a list that is not shown" },
-    { "when": { "numbers": "off", "field": "address" }, "event": "enter", "then": "undecided", "code": "opens the address again in that tab" },
-    { "when": { "numbers": "off", "field": "address" }, "event": "tab", "then": "undecided", "code": "the browser moves the keyboard to the next control" }
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "letter",
+      "then": "picks the tab with that key, if one has it",
+      "test": "a tap on Alt turns typing off, and a tab's key alone picks it"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "digit",
+      "then": "picks the tab with that key; 0 starts a two-digit key",
+      "test": "a tap on Alt turns typing off, and a tab's key alone picks it"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "alt-tap",
+      "then": "typing back on, the field with its text and the keyboard",
+      "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back",
+      "next": {
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "alt-hold",
+      "then": "typing back on once let go, the field with its text and the keyboard",
+      "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back",
+      "next": {
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {},
+      "event": "alt-key",
+      "then": "picks the tab with that key",
+      "test": "Alt with a tab's key picks it while typing"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "arrow",
+      "then": "moves through the tabs from the current one",
+      "test": "the arrows start from the current tab, also with Alt held, and keep the row they reached once Alt is let go"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "enter",
+      "then": "picks the row the arrows reached; nothing before",
+      "test": null
+    },
+    {
+      "when": {},
+      "event": "escape",
+      "then": "closes the overlay; what was typed comes back when it opens again",
+      "test": "the shortcut opens the overlay over the page without a tab, and Escape closes it",
+      "next": "closes"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "backspace",
+      "then": "undecided",
+      "code": "deletes a letter in the hidden field"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "paste",
+      "then": "undecided",
+      "code": "pastes into the hidden field"
+    },
+    {
+      "when": {
+        "numbers": "on"
+      },
+      "event": "tab",
+      "then": "undecided",
+      "code": "the browser moves the keyboard to the next control"
+    },
+    {
+      "when": {
+        "numbers": "off"
+      },
+      "event": "alt-tap",
+      "then": "number mode: the window's tabs with their keys, the field hidden",
+      "test": "in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back",
+      "next": {
+        "numbers": "on"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off"
+      },
+      "event": "alt-hold",
+      "then": "the keys show while held; typing back on once let go",
+      "test": "holding Alt shows the tabs' keys at once; tapped they stay, held a while or with another key typing comes back",
+      "next": {
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "letter",
+      "then": "typed into the field, results follow",
+      "test": "letters typed between the shortcut and the overlay being ready go to its field, not to the page",
+      "next": {
+        "field": "typed",
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "digit",
+      "then": "typed into the field, results follow",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "paste",
+      "then": "pasted into the field, results follow",
+      "test": "text pasted between the shortcut and the overlay being ready goes to its field, not to the page"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty",
+        "site": "off"
+      },
+      "event": "backspace",
+      "then": "nothing",
+      "test": null,
+      "next": {
+        "field": "empty",
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty",
+        "site": "on"
+      },
+      "event": "backspace",
+      "then": "leaves the site search",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "arrow",
+      "then": "into the tab list from the current tab",
+      "test": "the arrows start from the current tab, also with Alt held, and keep the row they reached once Alt is let go"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "enter",
+      "then": "picks the row the arrows reached; nothing before",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "empty"
+      },
+      "event": "tab",
+      "then": "undecided",
+      "code": "the browser moves the keyboard to the next control"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed"
+      },
+      "event": "letter",
+      "then": "added to the field, results follow",
+      "test": "whatever keys come in whatever order, the overlay keeps something in its box, and its field the keyboard and what was typed",
+      "next": {
+        "field": "typed",
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed"
+      },
+      "event": "digit",
+      "then": "added to the field, results follow",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed"
+      },
+      "event": "paste",
+      "then": "added to the field, results follow",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed"
+      },
+      "event": "backspace",
+      "then": "removes the filled-in rest first, else the last letter",
+      "test": "whatever keys come in whatever order, the overlay keeps something in its box, and its field the keyboard and what was typed"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed"
+      },
+      "event": "arrow",
+      "then": "moves the selection through the results",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed",
+        "site": "off"
+      },
+      "event": "enter",
+      "then": "opens the selected row",
+      "test": "an address typed in the overlay opens in a new tab"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed",
+        "site": "on"
+      },
+      "event": "enter",
+      "then": "searches that site for the text",
+      "test": "Tab on a site with a search of its own searches that site"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed",
+        "site": "off"
+      },
+      "event": "tab",
+      "then": "on a site with a search of its own: searches that site; otherwise the browser moves the keyboard",
+      "test": "Tab on a site with a search of its own searches that site"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "typed",
+        "site": "on"
+      },
+      "event": "tab",
+      "then": "undecided",
+      "code": "the browser moves the keyboard to the next control"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "letter",
+      "then": "replaces the address",
+      "test": "Ctrl+L opens the overlay holding the page's address, selected and alone, and a new address opens in that tab",
+      "next": {
+        "field": "typed",
+        "numbers": "off"
+      }
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "digit",
+      "then": "replaces the address",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "paste",
+      "then": "replaces the address",
+      "test": null
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "backspace",
+      "then": "undecided",
+      "code": "empties the field and lists the tabs"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "arrow",
+      "then": "undecided",
+      "code": "moves a selection in a list that is not shown"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "enter",
+      "then": "undecided",
+      "code": "opens the address again in that tab"
+    },
+    {
+      "when": {
+        "numbers": "off",
+        "field": "address"
+      },
+      "event": "tab",
+      "then": "undecided",
+      "code": "the browser moves the keyboard to the next control"
+    }
   ]
 }
