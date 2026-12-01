@@ -73,7 +73,7 @@ const loadOverDevTools = process.env.ONE_SEARCH_LOAD === 'cdp';
 // that script marks the environment so no other display is ever used.
 // language names the browser's interface language ("de"), which Linux takes
 // from LANGUAGE and Windows from --lang.
-export async function launchBrowser({ executable, sandbox, extensionPath, language }) {
+export async function launchBrowser({ executable, sandbox, extensionPath, language, scale }) {
   if (!process.env.ONE_SEARCH_XVFB || !process.env.DISPLAY) {
     throw new Error('run the suite through scripts/test-e2e.sh, which gives the browser its own Xvfb display');
   }
@@ -91,6 +91,7 @@ export async function launchBrowser({ executable, sandbox, extensionPath, langua
       : [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`]),
     '--ozone-platform=x11',
     ...(language ? [`--lang=${language}`] : []),
+    ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
     'about:blank',
   ], { env: { ...browserEnv(sandbox), ...(language && { LANGUAGE: language }) }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));

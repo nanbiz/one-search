@@ -108,7 +108,7 @@ const pageUrl = (name) => `${origin}/${name}`;
 // chrome.runtime.reload(). On restart the profile reopens its last session
 // when restoreSession is set and otherwise follows Chromium's default of
 // opening a New Tab page.
-async function start({ restoreSession = false, sandbox, extension = extensionPath, keepSetup = false, language, zoomLevel } = {}) {
+async function start({ restoreSession = false, sandbox, extension = extensionPath, keepSetup = false, language, zoomLevel, scale } = {}) {
   const fresh = !sandbox;
   if (fresh) {
     sandbox = await createSandbox();
@@ -127,7 +127,7 @@ async function start({ restoreSession = false, sandbox, extension = extensionPat
   }
   let browser;
   try {
-    browser = await launchBrowser({ executable, sandbox, extensionPath: extension, language });
+    browser = await launchBrowser({ executable, sandbox, extensionPath: extension, language, scale });
     const worker = extension === extensionPath
       ? await readyWorker(browser)
       : await browser.extensionWorker();
@@ -562,6 +562,12 @@ function readFilm({ box, pressed, frames }) {
     const middle = px((box.left + box.right) / 2);
     let top = null;
     for (let y = 0; y < image.height && top === null; y++) if (!isPage(image.at(middle, y))) top = y;
+    // The left edge at the bar's middle height, where no corner rounds it.
+    let leftEdge = null;
+    if (top !== null) {
+      const y = top + Math.round((px(box.barBottom) - px(box.top)) / 2);
+      for (let x = 0; x < middle && leftEdge === null; x++) if (!isPage(image.at(x, y))) leftEdge = x;
+    }
     // The page as the backdrop shows it, and how far down a shadow darkens it.
     const pageGreen = image.at(2, image.height - 3)[1];
     let shadowBottom = null;
@@ -601,7 +607,7 @@ function readFilm({ box, pressed, frames }) {
     if (contentBottom !== null && contentBottom > Math.max(surfaceBottom ?? 0, top === null ? 0 : top + barBottom - px(box.top)) + 4) {
       outside = contentBottom - Math.max(surfaceBottom ?? 0, barBottom);
     }
-    return {
+    return { leftEdge, 
       time: Math.round(metadata.timestamp * 1000 - pressed),
       page: isPage(image.at(2, image.height - 3)) || isPage(image.at(image.width - 3, image.height - 3)),
       top,
@@ -1124,9 +1130,9 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
   // draws past its surface, and the box is open soon after the press. The
   // same holds with the overlay's own processor slowed down, as on a busy
   // machine, since the browser's compositor draws on regardless.
-  for (const slowdown of [1, 4]) {
-    overlayTest(`as the screen shows it, the overlay opens out of its bar at once and never draws past its surface${slowdown > 1 ? `, its processor ${slowdown} times slower` : ''}`, async () => {
-      const { browser, worker } = await open();
+  for (const [slowdown, scale, zoomLevel] of [[1, 1], [4, 1], [1, 1.2]]) {
+    overlayTest(`as the screen shows it, the overlay opens out of its bar at once and never draws past its surface${slowdown > 1 ? `, its processor ${slowdown} times slower` : ''}${scale !== 1 ? `, on a screen scaled ${scale} times` : ''}${zoomLevel ? ', pages zoomed to 125 % by default' : ''}`, async () => {
+      const { browser, worker } = await open(scale !== 1 || zoomLevel ? { scale, zoomLevel } : undefined);
       const A = await createWindow(worker, 'A');
       await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
       await focus(worker, A);
@@ -1161,8 +1167,12 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       const barHeight = Math.round((shot.box.barBottom - shot.box.top) * (shot.frames[0].image.width / shot.frames[0].metadata.deviceWidth));
       const growing = shown.findIndex((frame) => frame.surfaceBottom !== null && frame.surfaceBottom > frame.top + barHeight + 3);
       assert.ok(growing !== -1 && growing <= 1, `the box began to open ${growing === -1 ? 'never' : `${shown[growing].time - shown[0].time} ms after the bar showed`}`);
-      const tops = [...new Set(shown.map((frame) => frame.top))];
-      assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `the bar's top edge moved: ${tops.join(', ')}`);
+      // Its edges stay on the pixel they appeared on: a jump of one pixel as
+      // the overlay takes the bar's place shows as a flicker of the border.
+      const tops = shown.map((frame) => frame.top);
+      assert.equal(new Set(tops).size, 1, `the bar's top edge moved: ${tops.join(', ')}`);
+      const lefts = shown.map((frame) => frame.leftEdge);
+      assert.equal(new Set(lefts).size, 1, `the bar's left edge moved: ${lefts.join(', ')}`);
       // The surface grows without going back, in several steps, and the box
       // is open soon after the press.
       const bottoms = shown.map((frame) => frame.surfaceBottom).filter((bottom) => bottom !== null);
