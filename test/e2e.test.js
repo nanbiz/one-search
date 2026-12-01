@@ -15,6 +15,7 @@ function test(name, ...rest) {
   return mine ? nodeTest(name, ...rest) : nodeTest.skip(name, ...rest);
 }
 import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
 import { createSandbox, findBrowserExecutable, launchBrowser, waitFor } from './browser.js';
 
 const extensionPath = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -2397,6 +2398,159 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       await frame.press('Escape', { wait: false });
       await waitFor(async () => !(await overlayOpen(browser)));
     }
+  });
+
+  // Random sequences of the keys the overlay answers, each checked after
+  // every step against what must always hold: the box shows its field or its
+  // rows, and with typing on the field has the keyboard and holds what was
+  // typed. A failure is cut down to the shortest sequence that still fails
+  // and names the seed that replays it (ONE_SEARCH_SEED).
+  overlayTest('whatever keys come in whatever order, the overlay keeps something in its box, and its field the keyboard and what was typed', async (context) => {
+    if (/vivaldi/i.test(executable ?? '')) return context.skip('Vivaldi gives the shortcut no access to the page on the CI runner');
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    await openTab(worker, A, 'b', { active: false });
+    const look = (frame) => frame.run(() => {
+      const query = document.getElementById('query');
+      const box = document.getElementById('box');
+      return {
+        bar: getComputedStyle(document.getElementById('bar')).display !== 'none',
+        rows: document.querySelectorAll('#results .row').length,
+        height: Math.round(box.getBoundingClientRect().height),
+        numbers: box.classList.contains('numbers'),
+        value: query.value,
+        start: query.selectionStart,
+        end: query.selectionEnd,
+        focused: document.activeElement === query,
+      };
+    });
+    const alt = (frame, type) => current.browser.connection.send('Input.dispatchKeyEvent', {
+      type, key: 'Alt', code: 'AltLeft', modifiers: type === 'keyUp' ? 0 : 1, windowsVirtualKeyCode: 18, nativeVirtualKeyCode: 18,
+    }, frame.sessionId);
+    const settle = (frame) => frame.run(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    let bound = false;
+    const real = { frame: null };
+    const opened = async (frame) => {
+      await waitFor(() => frame.run(() => !document.getElementById('box').classList.contains('opening')));
+      await settle(frame);
+      real.frame = frame;
+    };
+    class Open {
+      constructor(how) { this.how = how; }
+      check(model) { return !model.open; }
+      async run(model) {
+        if (this.how === 'Ctrl+L' && !bound) {
+          bound = true;
+          await opened((await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', pageUrl('A'), CTRL_L)).frame);
+        } else if (this.how === 'Ctrl+L') {
+          const page = await browser.page(pageUrl('A'));
+          await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+          for (const type of ['rawKeyDown', 'keyUp']) {
+            current.browser.connection.send('Input.dispatchKeyEvent', { type, ...CTRL_L, modifiers: 2 }, page.sessionId).catch(() => {});
+          }
+          await waitFor(async () => (await browser.targets()).some((info) => info.type === 'iframe' && info.url.includes('/src/overlay.html')), { timeout: 8_000 });
+          await opened(await overlayFrame(browser));
+        } else {
+          await opened(await pressOverlayShortcut(browser, 'A'));
+        }
+        Object.assign(model, this.how === 'Ctrl+L'
+          ? { open: true, numbers: false, text: pageUrl('A'), selected: true }
+          : { open: true, numbers: false, text: '', selected: false });
+      }
+      toString() { return `open with ${this.how}`; }
+    }
+    class Type {
+      constructor(letter) { this.letter = letter; }
+      check(model) { return model.open && !model.numbers; }
+      async run(model) {
+        await typeInto(real.frame, this.letter);
+        await settle(real.frame);
+        model.text = model.selected ? this.letter : model.text + this.letter;
+        model.selected = false;
+      }
+      toString() { return `type ${this.letter}`; }
+    }
+    class Backspace {
+      check(model) { return model.open && !model.numbers; }
+      async run(model) {
+        await real.frame.press('Backspace');
+        await settle(real.frame);
+        model.text = model.selected ? '' : model.text.slice(0, -1);
+        model.selected = false;
+      }
+      toString() { return 'Backspace'; }
+    }
+    class AltTap {
+      check(model) { return model.open; }
+      async run(model) {
+        for (const type of ['rawKeyDown', 'keyUp']) await alt(real.frame, type);
+        model.numbers = !model.numbers;
+        await waitFor(async () => (await look(real.frame)).numbers === model.numbers);
+        await settle(real.frame);
+      }
+      toString() { return 'Alt tapped'; }
+    }
+    class AltHold {
+      check(model) { return model.open; }
+      async run(model) {
+        await alt(real.frame, 'rawKeyDown');
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await alt(real.frame, 'keyUp');
+        model.numbers = false;
+        await waitFor(async () => !(await look(real.frame)).numbers);
+        await settle(real.frame);
+      }
+      toString() { return 'Alt held'; }
+    }
+    class Escape {
+      check(model) { return model.open; }
+      async run(model) {
+        await real.frame.press('Escape', { wait: false });
+        await waitFor(async () => !(await overlayOpen(browser)));
+        model.open = false;
+        real.frame = null;
+      }
+      toString() { return 'Escape'; }
+    }
+    const invariants = async (model, steps) => {
+      if (!model.open) return;
+      const now = await look(real.frame);
+      const where = `after ${steps.join(', ')}: ${JSON.stringify(now)}`;
+      assert.ok(now.bar || now.rows > 0, `neither field nor rows ${where}`);
+      assert.ok(now.height > 30, `the box is ${now.height} px high ${where}`);
+      if (model.numbers) return;
+      assert.ok(now.focused, `the field lost the keyboard ${where}`);
+      if (model.selected) assert.deepEqual([now.value, now.start, now.end], [model.text, 0, model.text.length], `the address is not whole and selected ${where}`);
+      else assert.equal(now.value.slice(0, now.start), model.text, `the field lost what was typed ${where}`);
+    };
+    // A sequence is a few sessions, each opened one way, given a few keys and
+    // closed with Escape, so every generated key acts on an open overlay.
+    const key = fc.oneof(
+      fc.constantFrom('q', 'x', 'z').map((letter) => new Type(letter)),
+      fc.constant(new Backspace()),
+      fc.constant(new AltTap()),
+      fc.constant(new AltHold()),
+    );
+    const session = fc.record({ how: fc.constantFrom('Ctrl+T', 'Ctrl+L'), keys: fc.array(key, { minLength: 1, maxLength: 6 }) });
+    const seed = process.env.ONE_SEARCH_SEED ? Number(process.env.ONE_SEARCH_SEED) : undefined;
+    await fc.assert(fc.asyncProperty(fc.array(session, { minLength: 1, maxLength: 3 }), async (sessions) => {
+      if (real.frame) {
+        await real.frame.press('Escape', { wait: false });
+        await waitFor(async () => !(await overlayOpen(browser)));
+        real.frame = null;
+      }
+      const model = { open: false, numbers: false, text: '', selected: false };
+      const steps = [];
+      for (const { how, keys } of sessions) {
+        for (const command of [new Open(how), ...keys, new Escape()]) {
+          // Typing is off in number mode, where a letter picks a tab.
+          if (!command.check(model)) continue;
+          await command.run(model);
+          steps.push(String(command));
+          await invariants(model, steps);
+        }
+      }
+    }), { numRuns: Number(process.env.ONE_SEARCH_RUNS ?? 12), seed });
   });
 
   overlayTest('once put on Ctrl+T, Ctrl+T opens the overlay and no tab', async (context) => {

@@ -1,0 +1,2 @@
+# Only releases at least a week old are installed.
+minimumReleaseAge: 10080

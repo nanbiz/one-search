@@ -6,5 +6,9 @@
   "scripts": {
     "test": "sh scripts/test-e2e.sh",
     "package": "node scripts/package.js"
-  }
+  },
+  "devDependencies": {
+    "fast-check": "^4.11.0"
+  },
+  "packageManager": "pnpm@12.9.0"
 }
