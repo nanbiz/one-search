@@ -1923,9 +1923,10 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
   });
 
   // What a browser that keeps Ctrl+T for itself, like Vivaldi, does on the
-  // key: it opens its own New Tab page at the same moment, not once the
-  // overlay has opened, which on a slow machine can be past the window that
-  // ties the two to one press.
+  // key: it opens its own New Tab page, selected, at the same moment as the
+  // shortcut, and either may reach the extension first. Whichever does, one
+  // overlay opens, over the page or in place of the New Tab page, and no New
+  // Tab page stays.
   overlayTest('a New Tab page opened by the same key press as the overlay closes again', async () => {
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
@@ -1934,18 +1935,14 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const page = await browser.page(pageUrl('A'));
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await pressShortcut(page);
-    const created = await worker.run(async (windowId) => (await chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: false })).id, A);
+    const created = await worker.run(async (windowId) => (await chrome.tabs.create({ windowId, url: 'chrome://newtab/', active: true })).id, A);
     await waitFor(async () => (await worker.run((id) => chrome.tabs.get(id).then(() => true, () => false), created)) === false);
     await waitFor(() => overlayOpen(browser));
     await new Promise((resolve) => setTimeout(resolve, 600));
-    const left = await tabsIn(worker, A);
-    // The overlay opens as a tab where the shortcut was given no access to
-    // the page; the New Tab page is gone all the same.
-    if (left.some((tab) => (tab.pendingUrl || tab.url).includes('/src/overlay.html?mode=tab&closes=1'))) {
-      assert.ok(!left.some((tab) => /newtab|startpage/.test(tab.pendingUrl || tab.url)), JSON.stringify(left.map((tab) => tab.pendingUrl || tab.url)));
-      throw new NoOverlayInPage('the key was given no access to the page');
-    }
-    assert.equal(left.length, 1, `tabs left: ${JSON.stringify(left.map((tab) => tab.pendingUrl || tab.url))}`);
+    const left = (await tabsIn(worker, A)).map((tab) => tab.pendingUrl || tab.url);
+    const overlays = (await browser.targets()).filter((info) => info.url.includes('/src/overlay.html')).map((info) => info.url);
+    assert.ok(!left.some((url) => /^[a-z]+:\/\/(newtab|new-tab-page|startpage|vivaldi-webui\/startpage)/.test(url)), `tabs left: ${JSON.stringify(left)}`);
+    assert.equal(overlays.length, 1, `overlays: ${JSON.stringify(overlays)}, tabs left: ${JSON.stringify(left)}`);
   });
 
   test('the browser\'s own new tab becomes the overlay with the keyboard in its bar', async () => {
