@@ -936,7 +936,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
       await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
       await current.browser.connection.send('Browser.grantPermissions', { origin: new URL(pageUrl('A')).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
-      await page.run(() => navigator.clipboard.writeText('example.org/early'));
+      await page.run(() => {
+        window.pagePastes = 0;
+        window.addEventListener('paste', () => { window.pagePastes++; }, true);
+        return navigator.clipboard.writeText('example.org/early');
+      });
       // The page's script runs once the page is idle, which in a page opened
       // just now can come after it reports itself loaded.
       await waitFor(() => worker.run(async (url) => {
@@ -950,6 +954,13 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
         const end = Date.now() + 700;
         while (Date.now() < end);
       }).catch(() => {});
+      // As a hand presses it: Ctrl goes down first, which the page sees.
+      // Vivaldi gives the page no paste after a Ctrl sent on its own.
+      const vivaldi = /vivaldi/i.test(executable ?? '');
+      const control = (type) => !vivaldi && current.browser.connection.send('Input.dispatchKeyEvent', {
+        type, key: 'Control', code: 'ControlLeft', modifiers: type === 'keyUp' ? 0 : 2, windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17,
+      }, page.sessionId);
+      await control('rawKeyDown');
       await pressShortcut(page);
       for (const type of ['rawKeyDown', 'keyUp']) {
         await current.browser.connection.send('Input.dispatchKeyEvent', {
@@ -957,8 +968,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
           commands: type === 'rawKeyDown' ? ['paste'] : undefined,
         }, page.sessionId);
       }
+      await control('keyUp');
       if (!(await waitFor(() => overlayOpen(browser), { timeout: 8_000 }).catch(() => false))) return context.skip('the shortcut gave no access to the page this time');
       const frame = await overlayFrame(browser);
+      // Vivaldi now and then passes none of these keys to the page.
+      if (vivaldi && await page.run(() => window.pagePastes) === 0) return context.skip('Vivaldi passed no paste to the page this time');
       await waitFor(() => frame.run(() => document.getElementById('query').value === 'example.org/early')).catch(async (error) => {
         throw new Error(`${error.message}\n${JSON.stringify(await frame.run(() => document.getElementById('query').value))}`);
       });

@@ -156,14 +156,13 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // Typed or pasted after the shortcut but before this script ran, as the
   // page's own script for the extension noted it (early-keys.js): after the
   // release of the shortcut's key there, or without one, after the first
-  // modifier pressed in the second before the worker heard of the shortcut,
-  // where it began; without that either, from that second on.
+  // modifier pressed in what it keeps, where the shortcut began; without that
+  // either, all it keeps, the last two seconds.
   if (shortcut) {
     const early = globalThis.oneSearchEarly?.splice(0) ?? [];
-    const since = pressedAt - 1000;
     const released = early.findLastIndex((entry) => entry.shortcut);
-    const modifier = early.findIndex((entry) => entry.modifier && entry.at >= since);
-    const from = released !== -1 ? released + 1 : modifier !== -1 ? modifier + 1 : early.findIndex((entry) => entry.at >= since);
+    const modifier = early.findIndex((entry) => entry.modifier);
+    const from = released !== -1 ? released + 1 : modifier !== -1 ? modifier + 1 : 0;
     for (const { text, backspace, shortcut: isMark, modifier: isModifier } of from === -1 ? [] : early.slice(from)) {
       if (isMark || isModifier) continue;
       held = backspace ? held.slice(0, -1) : held + text;
