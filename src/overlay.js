@@ -660,7 +660,8 @@ function render() {
   resultsList.replaceChildren();
   // Opened to edit an address, it shows the address alone until it changes;
   // Enter still acts on the first row.
-  const untouched = editPrefill !== null && text === editPrefill;
+  // Number mode lists the tabs all the same, as it hides the field.
+  const untouched = editPrefill !== null && text === editPrefill && !numberMode;
   (untouched ? [] : items).forEach((item, index) => {
     const element = row(item);
     if (item.tabId !== undefined) element.dataset.key = String(item.tabId);

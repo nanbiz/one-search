@@ -2349,6 +2349,56 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.equal((await tabsIn(worker, A)).length, before);
   });
 
+  // Each way the overlay opens, with each way of pressing Alt in it: the box
+  // always shows its field or rows, never nothing, and once Alt has let
+  // typing back on, the field holds what it held, with the keyboard.
+  overlayTest('in every way the overlay opens, Alt tapped, tapped again and held leaves something in the box and gives the field back', async (context) => {
+    if (/vivaldi/i.test(executable ?? '')) return context.skip('Vivaldi gives the shortcut no access to the page on the CI runner');
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    await openTab(worker, A, 'b', { active: false });
+    const opens = {
+      plain: async () => pressOverlayShortcut(browser, 'A'),
+      typed: async () => {
+        const frame = await pressOverlayShortcut(browser, 'A');
+        await typeInto(frame, 'b');
+        return frame;
+      },
+      'edit address': async () => (await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', pageUrl('A'), CTRL_L)).frame,
+    };
+    const look = (frame) => frame.run(() => {
+      const bar = getComputedStyle(document.getElementById('bar')).display !== 'none';
+      const rows = document.querySelectorAll('#results .row').length;
+      return { bar, rows, height: Math.round(document.getElementById('box').getBoundingClientRect().height), numbers: document.getElementById('box').classList.contains('numbers'), value: document.getElementById('query').value, focused: document.activeElement?.id === 'query' };
+    });
+    const alt = (frame, type) => current.browser.connection.send('Input.dispatchKeyEvent', {
+      type, key: 'Alt', code: 'AltLeft', modifiers: type === 'keyUp' ? 0 : 1, windowsVirtualKeyCode: 18, nativeVirtualKeyCode: 18,
+    }, frame.sessionId);
+    for (const [name, openIt] of Object.entries(opens)) {
+      const frame = await openIt();
+      await waitFor(() => frame.run(() => !document.getElementById('box').classList.contains('opening')));
+      await frame.run(() => new Promise((resolve) => setTimeout(resolve, 300)));
+      const before = await look(frame);
+      const steps = [
+        ['tap', async () => tapAlt(frame), true],
+        ['tap again', async () => tapAlt(frame), false],
+        ['hold', async () => { await alt(frame, 'rawKeyDown'); }, true],
+        ['let go', async () => { await new Promise((resolve) => setTimeout(resolve, 700)); await alt(frame, 'keyUp'); }, false],
+      ];
+      for (const [step, act, numbers] of steps) {
+        await act();
+        await waitFor(async () => (await look(frame)).numbers === numbers);
+        await frame.run(() => new Promise((resolve) => setTimeout(resolve, 250)));
+        const now = await look(frame);
+        assert.ok(now.bar || now.rows > 0, `${name}, ${step}: neither field nor rows ${JSON.stringify(now)}`);
+        assert.ok(now.height > 30, `${name}, ${step}: the box is ${now.height} px high`);
+        if (!numbers) assert.deepEqual([now.value, now.focused], [before.value, true], `${name}, ${step}`);
+      }
+      await frame.press('Escape', { wait: false });
+      await waitFor(async () => !(await overlayOpen(browser)));
+    }
+  });
+
   overlayTest('once put on Ctrl+T, Ctrl+T opens the overlay and no tab', async (context) => {
     // Vivaldi on the CI runner gives the shortcut no access to the page, so
     // the overlay opens as a tab there, which is a tab more.
