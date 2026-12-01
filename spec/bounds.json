@@ -1,20 +1,125 @@
 {
   "about": "Every number the extension produces or acts on, with its unit and the source that sets it. 'own choice' marks a value no outside source sets, chosen for how the overlay feels; a bound with no source at all is a gap.",
   "rows": [
-    { "name": "ALT_HOLD_MS", "where": "src/overlay.js", "value": 400, "unit": "ms", "means": "Alt held at least this long returns to typing on release", "source": "own choice" },
-    { "name": "KEEP_MS", "where": "src/early-keys.js", "value": 2000, "unit": "ms", "means": "keys noted before the overlay answers are kept this long", "source": "own choice" },
-    { "name": "KEEP_QUERY_MS", "where": "src/overlay.js", "value": 45000, "unit": "ms", "means": "what was typed comes back when the overlay reopens within this time", "source": null },
-    { "name": "CHECK_PAUSE_MS", "where": "src/background.js", "value": 18000000, "unit": "ms", "means": "the browser answers one update check per this period", "source": null, "note": "said to follow Chromium's kDefaultUpdateFrequency; that source was not read" },
-    { "name": "update check timeout", "where": "src/background.js", "value": 15000, "unit": "ms", "means": "a check unanswered this long shows as failed", "source": "own choice" },
-    { "name": "PER_HOUR", "where": "src/report.js", "value": 20, "unit": "reports per hour", "means": "cap on crash reports so a loop cannot use up the plan", "source": "Sentry Developer plan, 5,000 events a month, per third-party price tables; Sentry's own page not read" },
-    { "name": "SUMMARY_EVERY_MS", "where": "src/report.js", "value": 86400000, "unit": "ms", "means": "one opening-times summary a day", "source": "own choice" },
-    { "name": "REPEAT_MS", "where": "src/tools.js", "value": 120, "unit": "ms", "means": "shortcut presses closer than this are one key held down", "source": null },
-    { "name": "SAME_KEY_MS", "where": "src/tools.js", "value": 500, "unit": "ms", "means": "a New Tab page opened within this time of the shortcut came from the same press", "source": null },
-    { "name": "TIMINGS", "where": "src/tools.js", "value": 20, "unit": "openings", "means": "opening timings kept", "source": "own choice" },
-    { "name": "MAX_TABS", "where": "src/overlay.js", "value": 6, "unit": "rows", "means": "tabs shown among typed results", "source": "own choice" },
-    { "name": "MAX_LEARNED", "where": "src/site-search.js", "value": 2000, "unit": "sites", "means": "learned site searches kept", "source": "own choice" },
-    { "name": "MAX_DESCRIPTION", "where": "src/site-search.js", "value": 100000, "unit": "bytes", "means": "largest search description read from a site", "source": "own choice" },
-    { "name": "ARRIVE_MS", "where": "src/type-into-worker.js", "value": 60000, "unit": "ms", "means": "a page typed into must arrive within this time", "source": null },
-    { "name": "BOX_MS", "where": "src/type-into-worker.js", "value": 15000, "unit": "ms", "means": "the page's text box must appear within this time", "source": null }
+    {
+      "name": "ALT_HOLD_MS",
+      "where": "src/overlay.js",
+      "value": 400,
+      "unit": "ms",
+      "means": "Alt held at least this long returns to typing on release",
+      "source": "own choice"
+    },
+    {
+      "name": "KEEP_MS",
+      "where": "src/early-keys.js",
+      "value": 2000,
+      "unit": "ms",
+      "means": "keys noted before the overlay answers are kept this long",
+      "source": "own choice"
+    },
+    {
+      "name": "KEEP_QUERY_MS",
+      "where": "src/overlay.js",
+      "value": 45000,
+      "unit": "ms",
+      "means": "what was typed comes back when the overlay reopens within this time",
+      "source": null
+    },
+    {
+      "name": "CHECK_PAUSE_MS",
+      "where": "src/background.js",
+      "value": 18000000,
+      "unit": "ms",
+      "means": "the browser answers one update check per this period",
+      "source": "Chromium extensions/common/constants.h: kDefaultUpdateFrequency = base::Hours(5)"
+    },
+    {
+      "name": "update check timeout",
+      "where": "src/background.js",
+      "value": 15000,
+      "unit": "ms",
+      "means": "a check unanswered this long shows as failed",
+      "source": "own choice"
+    },
+    {
+      "name": "PER_HOUR",
+      "where": "src/report.js",
+      "value": 20,
+      "unit": "reports per hour",
+      "means": "cap on crash reports so a loop cannot use up the plan",
+      "source": "Sentry Developer plan, 5,000 events a month, per third-party price tables; Sentry's own page not read"
+    },
+    {
+      "name": "SUMMARY_EVERY_MS",
+      "where": "src/report.js",
+      "value": 86400000,
+      "unit": "ms",
+      "means": "one opening-times summary a day",
+      "source": "own choice"
+    },
+    {
+      "name": "REPEAT_MS",
+      "where": "src/tools.js",
+      "value": 120,
+      "unit": "ms",
+      "means": "shortcut presses closer than this are one key held down",
+      "source": null
+    },
+    {
+      "name": "SAME_KEY_MS",
+      "where": "src/tools.js",
+      "value": 500,
+      "unit": "ms",
+      "means": "a New Tab page opened within this time of the shortcut came from the same press",
+      "source": null
+    },
+    {
+      "name": "TIMINGS",
+      "where": "src/tools.js",
+      "value": 20,
+      "unit": "openings",
+      "means": "opening timings kept",
+      "source": "own choice"
+    },
+    {
+      "name": "MAX_TABS",
+      "where": "src/overlay.js",
+      "value": 6,
+      "unit": "rows",
+      "means": "tabs shown among typed results",
+      "source": "own choice"
+    },
+    {
+      "name": "MAX_LEARNED",
+      "where": "src/site-search.js",
+      "value": 2000,
+      "unit": "sites",
+      "means": "learned site searches kept",
+      "source": "own choice"
+    },
+    {
+      "name": "MAX_DESCRIPTION",
+      "where": "src/site-search.js",
+      "value": 100000,
+      "unit": "bytes",
+      "means": "largest search description read from a site",
+      "source": "own choice"
+    },
+    {
+      "name": "ARRIVE_MS",
+      "where": "src/type-into-worker.js",
+      "value": 60000,
+      "unit": "ms",
+      "means": "a page typed into must arrive within this time",
+      "source": null
+    },
+    {
+      "name": "BOX_MS",
+      "where": "src/type-into-worker.js",
+      "value": 15000,
+      "unit": "ms",
+      "means": "the page's text box must appear within this time",
+      "source": null
+    }
   ]
 }
