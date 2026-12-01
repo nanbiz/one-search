@@ -1,17 +1,18 @@
-import { isCtrlT, overlayShortcut } from './shortcut.js';
+import { editShortcut, isCtrlL, isCtrlT, overlayShortcut, shortcutsSet } from './shortcut.js';
 
 // The setup page. Opened once after installation it has each thing the
 // extension can be given in one place: pages, history and bookmarks in one
-// browser dialog, and Ctrl+T and local files, which only the user can set and
-// the page leads to.
+// browser dialog, and Ctrl+T, Ctrl+L and local files, which only the user can
+// set and the page leads to.
 // As the guide (?guide) it sits beside a window with the browser's own
-// shortcuts page, where most browsers take Ctrl+T for the overlay, and walks
-// the user through it; for a browser whose page refuses it, the line that
-// sets it is run in the console of the extensions page instead.
+// shortcuts page, where most browsers take Ctrl+T and Ctrl+L for the overlay,
+// and walks the user through it; for a browser whose page refuses them, the
+// lines that set them are run in the console of the extensions page instead.
 const params = new URLSearchParams(location.search);
 const guiding = params.has('guide');
 const shortcutsWindow = Number(params.get('shortcuts'));
-const command = `chrome.developerPrivate.updateExtensionCommand({ extensionId: '${chrome.runtime.id}', commandName: 'open-overlay', keybinding: 'Ctrl+T' })`;
+const bind = (commandName, keybinding) => `chrome.developerPrivate.updateExtensionCommand({ extensionId: '${chrome.runtime.id}', commandName: '${commandName}', keybinding: '${keybinding}' })`;
+const command = `${bind('open-overlay', 'Ctrl+T')}; ${bind('edit-address', 'Ctrl+L')}`;
 
 function keys(element, text) {
   const parts = text ? text.split('+') : [];
@@ -28,15 +29,18 @@ const FULL = { permissions: ['history', 'bookmarks'], origins: ['<all_urls>'] };
 // afresh whenever they are looked at, and the guide also every moment while
 // it waits. Only the first step still to do is drawn as the primary one.
 async function showWelcome() {
-  const [current, full, files] = await Promise.all([
+  const [current, edit, full, files] = await Promise.all([
     overlayShortcut(),
+    editShortcut(),
     chrome.permissions.contains(FULL),
     chrome.extension.isAllowedFileSchemeAccess(),
   ]);
   keys(document.getElementById('shortcut'), current || 'none');
+  keys(document.getElementById('edit-shortcut'), edit || 'none');
   const steps = [
     { button: 'full-allow', mark: 'full-done', done: full },
     { button: 'ctrl-t', mark: 'done', done: isCtrlT(current) },
+    { button: 'ctrl-l', mark: 'edit-done', done: isCtrlL(edit) },
     { button: 'files-allow', mark: 'files-done', done: files },
   ];
   const next = steps.find((step) => !step.done);
@@ -50,7 +54,12 @@ async function showWelcome() {
 
 let finished = false;
 async function showGuide() {
-  if (finished || !isCtrlT(await overlayShortcut())) return;
+  if (finished) return;
+  const [open, edit] = await Promise.all([overlayShortcut(), editShortcut()]);
+  // Each key set shows as a step done.
+  document.getElementById('step-t').classList.toggle('done', isCtrlT(open));
+  document.getElementById('step-l').classList.toggle('done', isCtrlL(edit));
+  if (!(await shortcutsSet())) return;
   finished = true;
   for (const id of ['page-steps', 'console-steps', 'waiting', 'copy-again', 'refuses']) document.getElementById(id).hidden = true;
   document.getElementById('worked').hidden = false;
@@ -78,10 +87,12 @@ if (guiding) {
   setInterval(showGuide, 400);
   showGuide();
 } else {
-  document.getElementById('ctrl-t').addEventListener('click', async () => {
-    const { id } = await chrome.windows.getCurrent();
-    await chrome.runtime.sendMessage({ type: 'openSetup', windowId: id });
-  });
+  for (const id of ['ctrl-t', 'ctrl-l']) {
+    document.getElementById(id).addEventListener('click', async () => {
+      const { id: windowId } = await chrome.windows.getCurrent();
+      await chrome.runtime.sendMessage({ type: 'openSetup', windowId });
+    });
+  }
   document.getElementById('full-allow').addEventListener('click', async () => {
     await chrome.permissions.request(FULL).catch(() => false);
     await showWelcome();

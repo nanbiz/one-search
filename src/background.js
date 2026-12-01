@@ -1,4 +1,4 @@
-import { isCtrlT, overlayShortcut } from './shortcut.js';
+import { shortcutsSet } from './shortcut.js';
 import { closeOtherTabs, overlayHeight, overlayReady, replaceNewTab, toggleOverlay } from './tools.js';
 import { learnTextBox, pageLoaded, tabGone, typeInto } from './type-into-worker.js';
 import { keepLearningSearch, learnFromPage, learnSearch, retryUnfound } from './site-search.js';
@@ -131,20 +131,21 @@ chrome.storage.local.onChanged.addListener(({ off }) => {
 });
 switchRead.then(() => (on ? null : showSwitch())).catch(() => {});
 
-// Once after installation the page that puts the overlay on Ctrl+T opens,
-// unless it is there already. The browser can report the installation before
-// it has a window to open the page in, so the page waits for the first one.
+// Once after installation the page that puts the overlay on Ctrl+T and Ctrl+L
+// opens, unless both are there already. The browser can report the
+// installation before it has a window to open the page in, so the page waits
+// for the first one.
 const setupPage = chrome.runtime.getURL('src/welcome.html');
 
 async function promptSetupNow() {
   const { setupPending } = await chrome.storage.local.get('setupPending');
   if (!setupPending) return;
-  const onCtrlT = isCtrlT(await overlayShortcut());
+  const set = await shortcutsSet();
   const [window] = await chrome.windows.getAll(normalWindows);
-  if (!onCtrlT && !window) return;
+  if (!set && !window) return;
   // Pending until the page is open, so whoever reads it as done finds the
   // page there.
-  if (!onCtrlT) await chrome.tabs.create({ windowId: window.id, url: setupPage });
+  if (!set) await chrome.tabs.create({ windowId: window.id, url: setupPage });
   await chrome.storage.local.set({ setupPending: false });
 }
 

@@ -5,7 +5,7 @@
 import { chatSearch } from './chat-search.js';
 
 const PAGES = { origins: ['<all_urls>'] };
-const SCRIPT = { id: 'learn-search', js: ['src/text-box.js', 'src/learn-search.js'], matches: ['http://*/*', 'https://*/*'], runAt: 'document_idle' };
+const SCRIPT = { id: 'learn-search', js: ['src/early-keys.js', 'src/text-box.js', 'src/learn-search.js'], matches: ['http://*/*', 'https://*/*'], runAt: 'document_idle' };
 // Sites learned, at most this many, the oldest going first; a site whose
 // description gives no search of its own is kept as an empty address, so it
 // is not read again.

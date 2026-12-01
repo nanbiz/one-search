@@ -48,7 +48,7 @@ async function openOverlayTab(windowId, open) {
 // Opens the overlay over the page in the tab, centred over the page dimmed and
 // blurred, or closes it where it is open already. Runs in the
 // page, so it is self-contained.
-function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false, expect = 0) {
+function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false, expect = 0, pressedAt = 0) {
   const id = 'one-search-overlay';
   const open = document.getElementById(id);
   if (open) {
@@ -153,13 +153,32 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   // from the page and handed to the overlay once it is ready, so a fast word
   // or a paste right after the shortcut arrives whole.
   let held = '';
+  // Typed or pasted after the shortcut but before this script ran, as the
+  // page's own script for the extension noted it (early-keys.js): after the
+  // release of the shortcut's key there, or without one, after the first
+  // modifier pressed in the second before the worker heard of the shortcut,
+  // where it began; without that either, from that second on.
+  if (shortcut) {
+    const early = globalThis.oneSearchEarly?.splice(0) ?? [];
+    const since = pressedAt - 1000;
+    const released = early.findLastIndex((entry) => entry.shortcut);
+    const modifier = early.findIndex((entry) => entry.modifier && entry.at >= since);
+    const from = released !== -1 ? released + 1 : modifier !== -1 ? modifier + 1 : early.findIndex((entry) => entry.at >= since);
+    for (const { text, backspace, shortcut: isMark, modifier: isModifier } of from === -1 ? [] : early.slice(from)) {
+      if (isMark || isModifier) continue;
+      held = backspace ? held.slice(0, -1) : held + text;
+    }
+    if (held) shellText.textContent = held;
+  }
+  // What went to the frame already, with its start; the bar here shows both.
+  let given = '';
   const heldKeys = new Set();
   const hold = (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
     if (event.key.length === 1) held += event.key;
     else if (event.key === 'Backspace') held = held.slice(0, -1);
     else return;
-    shellText.textContent = held;
+    shellText.textContent = given + held;
     heldKeys.add(event.code);
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -171,7 +190,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   };
   const holdPaste = (event) => {
     held += event.clipboardData?.getData('text/plain') ?? '';
-    shellText.textContent = held;
+    shellText.textContent = given + held;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
@@ -288,7 +307,11 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
       escapeHeld.then(() => {
         if (!dialog.isConnected) return;
         const start = opening && Date.now() - (opening.currentTime ?? 0);
-        frame.contentWindow.postMessage({ oneSearchStart: start || null, oneSearchFrom: opening ? expect : 0, oneSearchEnd: start ? start + 180 : null }, '*');
+        // What was typed or pasted so far goes with it, so the box opens with
+        // it and its rows; the rest follows when the frame takes the keyboard.
+        frame.contentWindow.postMessage({ oneSearchStart: start || null, oneSearchFrom: opening ? expect : 0, oneSearchEnd: start ? start + 180 : null, oneSearchTyped: held }, '*');
+        given = held;
+        held = '';
       });
     }
     if (event.data === 'one-search:opening' && !handing) {
@@ -521,7 +544,7 @@ export async function toggleOverlay(tab, { shortcut = false, edit = false } = {}
     // it gets to it, which no extension can bring forward; the overlay then
     // appears over the page as soon as the page lets it.
     await boxHeightRead;
-    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, edit ? 0 : boxHeight], injectImmediately: true });
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, edit ? 0 : boxHeight, key], injectImmediately: true });
     if (result?.opened) {
       const site = hostnameOf(tab.url);
       opening.set(tab.id, { at: new Date(key).toISOString(), site, loading: tab.status === 'loading', readyState: result.readyState, workerAge: key - workerStarted, pageRan: result.opened - key, injected: Date.now() - key, key });

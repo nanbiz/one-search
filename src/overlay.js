@@ -1,7 +1,7 @@
 import { containsWords, matchScore } from './match.js';
 import { browserPages, quickActions } from './quick-actions.js';
 import { chatSearch } from './chat-search.js';
-import { isCtrlT, overlayShortcut } from './shortcut.js';
+import { shortcutsSet } from './shortcut.js';
 
 // When this script began, for the opening's timings.
 const scriptRan = Date.now();
@@ -803,12 +803,15 @@ function uncomplete() {
 // page once the overlay is ready. They were typed before anything typed here,
 // so they go in front of it, or in place of a kept query still selected.
 let typedHere = false;
-window.addEventListener('message', (event) => {
-  if (event.source !== window.parent || typeof event.data?.oneSearchTyped !== 'string') return;
-  const text = event.data.oneSearchTyped;
+function takeTyped(text) {
+  if (!text) return;
   if (typedHere) query.setRangeText(text, 0, 0, 'preserve');
   else query.setRangeText(text, query.selectionStart, query.selectionEnd, 'end');
   query.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text }));
+}
+window.addEventListener('message', (event) => {
+  if (event.source !== window.parent || event.data?.oneSearchStart !== undefined || typeof event.data?.oneSearchTyped !== 'string') return;
+  takeTyped(event.data.oneSearchTyped);
 });
 
 query.addEventListener('input', (event) => {
@@ -847,6 +850,10 @@ let altAlone = false;
 // Number mode came on with this press of Alt, which shows the tabs' keys as
 // soon as Alt goes down.
 let altEntered = false;
+// Alt held this long shows the tabs' keys only while it is down: let go, the
+// field comes back to type in. A shorter press is a tap.
+const ALT_HOLD_MS = 400;
+let altDownAt = 0;
 
 // A change of the box moves what stays from where it was to where it goes,
 // and fades in what is new: each tab's row slides to its new place and the
@@ -1042,7 +1049,11 @@ function setNumberMode(on) {
   selected = 0;
   if (on) uncomplete();
   glide(render);
-  if (!on) complete();
+  if (!on) {
+    // The field, hidden in number mode, lost the keyboard with it.
+    query.focus();
+    complete();
+  }
 }
 
 // The key a keyboard event stands for as a tab's label, read from the key's
@@ -1072,6 +1083,7 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     if (altAlone && !numberMode) {
       altEntered = true;
+      altDownAt = performance.now();
       setNumberMode(true);
     }
     return;
@@ -1131,9 +1143,9 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-// Alt let go alone keeps the number mode its press brought, or, pressed in
-// number mode, turns typing back on; let go after another key that neither
-// picked a tab nor moved to one, typing comes back.
+// Alt tapped alone keeps the number mode its press brought, or, pressed in
+// number mode, turns typing back on; let go after being held, or after
+// another key that neither picked a tab nor moved to one, typing comes back.
 // The page tells a press of the shortcut from its repetitions by the release
 // of a key, which reaches whichever of the two has the keyboard.
 window.addEventListener('keyup', () => {
@@ -1144,7 +1156,7 @@ document.addEventListener('keyup', (event) => {
   if (event.key !== 'Alt') return;
   event.preventDefault();
   if (altEntered) {
-    if (!altAlone) setNumberMode(false);
+    if (!altAlone || performance.now() - altDownAt >= ALT_HOLD_MS) setNumberMode(false);
   } else if (altAlone) {
     setNumberMode(!numberMode);
   }
@@ -1208,13 +1220,15 @@ document.getElementById('files-dismiss').addEventListener('click', async () => {
 
 const setup = document.getElementById('setup');
 
-// The row stays until the overlay is on Ctrl+T or the row is dismissed.
+// The row stays until the overlay is on both Ctrl+T and Ctrl+L or the row is
+// dismissed. A dismissal from before Ctrl+L, kept as setupDismissed, asked
+// about Ctrl+T alone, so it is asked once more.
 async function offerSetup() {
-  const [shortcut, { setupDismissed }] = await Promise.all([
-    overlayShortcut(),
-    chrome.storage.local.get('setupDismissed'),
+  const [set, { shortcutsDismissed }] = await Promise.all([
+    shortcutsSet(),
+    chrome.storage.local.get('shortcutsDismissed'),
   ]);
-  setup.hidden = setupDismissed || isCtrlT(shortcut);
+  setup.hidden = shortcutsDismissed || set;
 }
 
 for (const button of setup.querySelectorAll('button')) {
@@ -1227,7 +1241,7 @@ document.getElementById('setup-open').addEventListener('click', async () => {
 document.getElementById('setup-dismiss').addEventListener('click', async () => {
   setup.hidden = true;
   query.focus();
-  await chrome.storage.local.set({ setupDismissed: true });
+  await chrome.storage.local.set({ shortcutsDismissed: true });
 });
 
 const pagesOffer = document.getElementById('pages');
@@ -1374,6 +1388,7 @@ async function start() {
       if (event.source !== window.parent || event.data?.oneSearchStart === undefined) return;
       window.removeEventListener('message', onStart);
       shown = Date.now();
+      if (typeof event.data.oneSearchTyped === 'string') takeTyped(event.data.oneSearchTyped);
       openBox(event.data.oneSearchStart, event.data.oneSearchFrom, event.data.oneSearchEnd);
       // Told once the frame with the opening is drawn: the frame before
       // shows the box still shut.
@@ -1383,7 +1398,10 @@ async function start() {
     // Whether the page shows this frame and has given it the keyboard, read
     // by the tests: the box stands open unseen before that.
     window.addEventListener('message', (event) => {
-      if (event.source === window.parent && event.data === 'one-search:shown') document.documentElement.dataset.shown = '1';
+      if (event.source !== window.parent || event.data !== 'one-search:shown') return;
+      document.documentElement.dataset.shown = '1';
+      // What the field held as the page showed the frame.
+      document.documentElement.dataset.shownWith = query.value;
     });
   } else {
     openBox();

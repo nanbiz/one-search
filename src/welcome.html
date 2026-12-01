@@ -31,6 +31,15 @@
     <hr>
     <section class="row">
       <div class="what">
+        <div class="name">Edit address</div>
+        <span id="edit-shortcut"></span>
+      </div>
+      <button id="ctrl-l" type="button" hidden>Use Ctrl+L</button>
+      <span id="edit-done" class="ok" hidden>✓</span>
+    </section>
+    <hr>
+    <section class="row">
+      <div class="what">
         <div class="name">Local files</div>
         <code>file:</code> links and pages
       </div>
@@ -46,10 +55,10 @@
     </section>
   </main>
   <main id="guide" hidden>
-    <h2>Open the overlay with <kbd>Ctrl</kbd>+<kbd>T</kbd> <span id="guide-done" class="ok" hidden>✓</span></h2>
+    <h2>Open the overlay with <kbd>Ctrl</kbd>+<kbd>T</kbd> and <kbd>Ctrl</kbd>+<kbd>L</kbd> <span id="guide-done" class="ok" hidden>✓</span></h2>
     <ol id="page-steps" class="steps">
-      <li><span>On the left, next to <b>Open a new tab</b>, click <img class="pen" src="pen.svg" alt="the pencil"></span></li>
-      <li><span>Press <kbd>Ctrl</kbd>+<kbd>T</kbd></span></li>
+      <li id="step-t"><span>On the left, next to <b>Open a new tab</b>, click <img class="pen" src="pen.svg" alt="the pencil"> and press <kbd>Ctrl</kbd>+<kbd>T</kbd></span></li>
+      <li id="step-l"><span>Next to <b>Edit the address of the page</b>, click <img class="pen" src="pen.svg" alt="the pencil"> and press <kbd>Ctrl</kbd>+<kbd>L</kbd></span></li>
     </ol>
     <ol id="console-steps" class="steps" hidden>
       <li class="done"><span>Line copied, extensions page opened on the left</span></li>
@@ -57,11 +66,11 @@
       <li><span>Type <code>allow pasting</code>, press <kbd>Enter</kbd></span></li>
       <li><span>Paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>, press <kbd>Enter</kbd></span></li>
     </ol>
-    <p id="worked" class="steps-done" hidden>Ctrl+T now opens the overlay</p>
-    <div id="waiting" class="waiting"><span class="spinner"></span>Waiting for Ctrl+T…</div>
+    <p id="worked" class="steps-done" hidden>Ctrl+T and Ctrl+L now open the overlay</p>
+    <div id="waiting" class="waiting"><span class="spinner"></span>Waiting for the keys…</div>
     <div class="actions">
       <button id="copy-again" class="link" type="button" hidden>Copy the line again</button>
-      <button id="refuses" class="link" type="button">The page won't take Ctrl+T</button>
+      <button id="refuses" class="link" type="button">The page won't take the keys</button>
     </div>
   </main>
 </body>

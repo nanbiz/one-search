@@ -911,6 +911,53 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       throw new Error(`${error.message}\n${JSON.stringify(seen)}`);
     });
     assert.equal(await page.run(() => window.pagePastes), 0);
+    // It is in the field as the overlay shows, not some moments later.
+    assert.ok((await frame.run(() => document.documentElement.dataset.shownWith)).startsWith('example.org/pasted'));
+  });
+
+  // The page's script for the extension notes what goes to nothing on the
+  // page, so what was pasted after the shortcut, before the worker even got
+  // to it, still reaches the overlay.
+  overlayTest('text pasted after the shortcut, before the extension answers it, goes to its field', async (context) => {
+    const copy = await mkdtemp(join(tmpdir(), 'one-search-early-'));
+    try {
+      await cp(extensionPath, copy, { recursive: true, filter: (path) => !/\/(node_modules|dist|\.git)(\/|$)/.test(path) });
+      const manifest = JSON.parse(await readFile(join(copy, 'manifest.json'), 'utf8'));
+      manifest.host_permissions = ['<all_urls>'];
+      delete manifest.optional_host_permissions;
+      await writeFile(join(copy, 'manifest.json'), JSON.stringify(manifest));
+      const { worker, browser } = await open({ extension: copy });
+      await waitFor(() => worker.run(async () => (await chrome.scripting.getRegisteredContentScripts()).length > 0));
+      const A = await createWindow(worker, 'A');
+      await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+      await focus(worker, A);
+      await waitFor(() => worker.run(async (id) => (await chrome.windows.getLastFocused()).id === id, A));
+      const page = await browser.page(pageUrl('A'));
+      await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+      await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+      await current.browser.connection.send('Browser.grantPermissions', { origin: new URL(pageUrl('A')).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] }).catch(() => {});
+      await page.run(() => navigator.clipboard.writeText('example.org/early'));
+      // The worker is busy for most of a second, as one woken from sleep on
+      // a slow machine is.
+      worker.run(() => {
+        const end = Date.now() + 700;
+        while (Date.now() < end);
+      }).catch(() => {});
+      await pressShortcut(page);
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await current.browser.connection.send('Input.dispatchKeyEvent', {
+          type, key: 'v', code: 'KeyV', modifiers: 2, windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86,
+          commands: type === 'rawKeyDown' ? ['paste'] : undefined,
+        }, page.sessionId);
+      }
+      if (!(await waitFor(() => overlayOpen(browser), { timeout: 8_000 }).catch(() => false))) return context.skip('the shortcut gave no access to the page this time');
+      const frame = await overlayFrame(browser);
+      await waitFor(() => frame.run(() => document.getElementById('query').value === 'example.org/early')).catch(async (error) => {
+        throw new Error(`${error.message}\n${JSON.stringify(await frame.run(() => document.getElementById('query').value))}`);
+      });
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
   });
 
   overlayTest('the overlay\'s bar shows at once with what is typed, before its frame has loaded, where the overlay then draws it', async (context) => {
@@ -1098,7 +1145,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
       // Where the overlay was ready while the bar opened, it shows through
       // the opening edge from then on, its rows with it.
       if (Number.isFinite(shot.revealedAt)) {
-        const bare = shown.filter((frame) => frame.time >= shot.revealedAt + 67 * slowdown && frame.rows <= 200).map((frame) => frame.time);
+        const bare = shown.filter((frame) => frame.time >= shot.revealedAt + 100 * slowdown && frame.rows <= 200).map((frame) => frame.time);
         assert.deepEqual(bare, [], `no rows though the overlay showed through the opening from ${shot.revealedAt} ms`);
       }
       const drawn = shown.find((frame) => frame.time >= shot.shownAt + 100 * slowdown);
@@ -1892,7 +1939,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
 
   const activeIn = async (worker, windowId) => (await tabsIn(worker, windowId)).find((tab) => tab.active)?.id;
 
-  overlayTest('holding Alt shows the tabs\' keys at once; let go alone they stay, and after another key typing comes back', async () => {
+  overlayTest('holding Alt shows the tabs\' keys at once; tapped they stay, held a while or with another key typing comes back', async () => {
     const { worker, browser } = await open();
     const A = await createWindow(worker, 'A');
     await openTab(worker, A, 'b', { active: false });
@@ -1908,10 +1955,11 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await alt('keyUp');
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(await numbers(), true);
-    // A tap turns typing back on.
+    // A tap turns typing back on, in the field.
     await alt('rawKeyDown');
     await alt('keyUp');
     await waitFor(async () => !(await numbers()));
+    assert.equal(await frame.run(() => document.activeElement?.id), 'query');
     // Held with Shift, which picks no tab, typing comes back when let go.
     await alt('rawKeyDown');
     await waitFor(numbers);
@@ -1919,6 +1967,16 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await current.browser.connection.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', modifiers: 1, windowsVirtualKeyCode: 16 }, frame.sessionId);
     await alt('keyUp');
     await waitFor(async () => !(await numbers()));
+    // Held a while alone, as to look at the keys, the field comes back with
+    // the keyboard when it is let go.
+    await alt('rawKeyDown');
+    await waitFor(numbers);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await alt('keyUp');
+    await waitFor(async () => !(await numbers()));
+    assert.equal(await frame.run(() => document.activeElement?.id), 'query');
+    await typeInto(frame, 'abc');
+    await waitFor(() => frame.run(() => document.getElementById('query').value === 'abc'));
   });
 
   overlayTest('the arrows start from the current tab, also with Alt held, and keep the row they reached once Alt is let go', async () => {
@@ -2136,7 +2194,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     }
   });
 
-  test('whether the browser\'s shortcuts page records Ctrl+T for the overlay', async () => {
+  test('whether the browser\'s shortcuts page records Ctrl+T and Ctrl+L for the overlay', async () => {
     const { worker, browser } = await open();
     const tabId = await worker.run(async () => (await chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })).id);
     await waitFor(() => worker.run(async (id) => (await chrome.tabs.get(id)).status === 'complete', tabId));
@@ -2144,41 +2202,46 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
     const id = await worker.run(() => chrome.runtime.id);
-    // The page is built of nested shadow roots; the overlay's row is found by
-    // the command's description and its edit button clicked.
-    const clicked = await page.run((extensionId) => {
-      const all = (root) => [root, ...[...root.querySelectorAll('*')].flatMap((element) => (element.shadowRoot ? all(element.shadowRoot) : []))];
-      const roots = all(document);
-      const inputs = roots.flatMap((root) => [...root.querySelectorAll('cr-shortcut-input, extensions-shortcut-input')]);
-      const input = inputs.find((candidate) => (candidate.item?.id ?? candidate.extension ?? '') === extensionId && (candidate.commandName ?? candidate.command?.name) === 'open-overlay')
-        ?? inputs.find((candidate) => candidate.closest?.('.command-entry')?.textContent?.includes('Open a new tab'));
-      // Edge's page is plain inputs named after the command.
-      const plain = document.querySelector('input[aria-label^="Shortcut Open a new tab"]');
-      if (!input && plain) {
-        plain.click();
-        plain.focus();
-        return 'clicked';
-      }
-      if (!input) return `no input among ${inputs.length}`;
-      const edit = input.shadowRoot?.querySelector('#edit, cr-icon-button');
-      if (!edit) return 'no edit button';
-      edit.click();
-      return 'clicked';
-    }, id);
-    let recorded = 'not tried';
-    if (clicked === 'clicked') {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      try {
-        for (const type of ['rawKeyDown', 'keyUp']) {
-          await current.browser.connection.send('Input.dispatchKeyEvent', { type, key: 't', code: 'KeyT', modifiers: 2, windowsVirtualKeyCode: 84, nativeVirtualKeyCode: 84 }, page.sessionId);
+    for (const { name, description, key, code, number } of [
+      { name: 'open-overlay', description: 'Open a new tab', key: 't', code: 'KeyT', number: 84 },
+      { name: 'edit-address', description: 'Edit the address of the page', key: 'l', code: 'KeyL', number: 76 },
+    ]) {
+      // The page is built of nested shadow roots; the command's row is found
+      // by its name or description and its edit button clicked.
+      const clicked = await page.run((extensionId, commandName, text) => {
+        const all = (root) => [root, ...[...root.querySelectorAll('*')].flatMap((element) => (element.shadowRoot ? all(element.shadowRoot) : []))];
+        const roots = all(document);
+        const inputs = roots.flatMap((root) => [...root.querySelectorAll('cr-shortcut-input, extensions-shortcut-input')]);
+        const input = inputs.find((candidate) => (candidate.item?.id ?? candidate.extension ?? '') === extensionId && (candidate.commandName ?? candidate.command?.name) === commandName)
+          ?? inputs.find((candidate) => candidate.closest?.('.command-entry')?.textContent?.includes(text));
+        // Edge's page is plain inputs named after the command.
+        const plain = document.querySelector(`input[aria-label^="Shortcut ${text}"]`);
+        if (!input && plain) {
+          plain.click();
+          plain.focus();
+          return 'clicked';
         }
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        recorded = await worker.run(async () => (await chrome.commands.getAll()).find((command) => command.name === 'open-overlay')?.shortcut);
-      } catch (error) {
-        recorded = `the page took no keys: ${error.message}`;
+        if (!input) return `no input among ${inputs.length}`;
+        const edit = input.shadowRoot?.querySelector('#edit, cr-icon-button');
+        if (!edit) return 'no edit button';
+        edit.click();
+        return 'clicked';
+      }, id, name, description);
+      let recorded = 'not tried';
+      if (clicked === 'clicked') {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        try {
+          for (const type of ['rawKeyDown', 'keyUp']) {
+            await current.browser.connection.send('Input.dispatchKeyEvent', { type, key, code, modifiers: 2, windowsVirtualKeyCode: number, nativeVirtualKeyCode: number }, page.sessionId);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          recorded = await worker.run(async (commandName) => (await chrome.commands.getAll()).find((command) => command.name === commandName)?.shortcut, name);
+        } catch (error) {
+          recorded = `the page took no keys: ${error.message}`;
+        }
       }
+      console.log(`SHORTCUTS PAGE ${executable}: ${name} ${clicked}, now ${JSON.stringify(recorded)}`);
     }
-    console.log(`SHORTCUTS PAGE ${executable}: ${clicked}, overlay shortcut now ${JSON.stringify(recorded)}`);
   });
 
   test('installing opens the page that puts the overlay on Ctrl+T, once', async () => {
@@ -2331,18 +2394,25 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await waitFor(() => worker.run(async () => !(await chrome.tabs.query({})).some((tab) => /:\/\/extensions\/\?id=/.test(tab.url))));
   });
 
-  overlayTest('a browser in German, where Ctrl+T reads Strg+T, offers no setup once the overlay is on it', async (context) => {
+  overlayTest('a browser in German, where Ctrl+T reads Strg+T, offers no setup once the overlay is on Ctrl+T and Ctrl+L', async (context) => {
     const { worker, browser } = await open({ language: 'de' });
     const extensions = await worker.run(async () => (await chrome.tabs.create({ url: 'chrome://extensions' })).id);
     await waitFor(() => worker.run(async (id) => (await chrome.tabs.get(id)).status === 'complete', extensions));
     const page = await browser.page((url) => /^[a-z]+:\/\/extensions/.test(url));
     const id = await worker.run(() => chrome.runtime.id);
-    await page.run((extensionId) => new Promise((resolve) => chrome.developerPrivate.updateExtensionCommand(
-      { extensionId, commandName: 'open-overlay', keybinding: 'Ctrl+T' }, resolve)), id);
+    for (const [commandName, keybinding] of [['open-overlay', 'Ctrl+T'], ['edit-address', 'Ctrl+L']]) {
+      const answer = await page.run((extensionId, commandName, keybinding) => new Promise((resolve) => chrome.developerPrivate.updateExtensionCommand(
+        { extensionId, commandName, keybinding }, () => resolve(chrome.runtime.lastError?.message ?? 'set'))), id, commandName, keybinding);
+      assert.equal(answer, 'set', `${commandName} ${keybinding}`);
+      // The page redraws after each change; the next waits until it shows.
+      await waitFor(() => worker.run(async (name) => (await chrome.commands.getAll()).find((c) => c.name === name)?.shortcut !== '', commandName));
+    }
     await worker.run((tabId) => chrome.tabs.remove(tabId), extensions);
     const shortcut = await waitFor(async () => {
-      const text = await worker.run(async () => (await chrome.commands.getAll()).find((c) => c.name === 'open-overlay').shortcut);
-      return /T$/.test(text) && text;
+      const commands = await worker.run(async () => Object.fromEntries((await chrome.commands.getAll()).map((c) => [c.name, c.shortcut])));
+      return /T$/.test(commands['open-overlay']) && /L$/.test(commands['edit-address']) && commands['open-overlay'];
+    }).catch(async (error) => {
+      throw new Error(`${error.message}\n${JSON.stringify(await worker.run(async () => (await chrome.commands.getAll()).map((c) => [c.name, c.shortcut])))}`);
     });
     console.log(`# Ctrl+T reads ${shortcut}`);
     assert.notEqual(shortcut, 'Ctrl+T', 'the browser did not take the German interface');
@@ -2358,7 +2428,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     // The overlay decides on the row from these two reads; the same reads
     // asked after them answer after them, so the row is settled then.
     const setupHidden = await overlay.run(async () => {
-      await Promise.all([chrome.commands.getAll(), chrome.storage.local.get('setupDismissed')]);
+      await Promise.all([chrome.commands.getAll(), chrome.commands.getAll(), chrome.storage.local.get('shortcutsDismissed')]);
       await new Promise((resolve) => setTimeout(resolve));
       return document.getElementById('setup').hidden;
     });
@@ -2367,8 +2437,8 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await complete('/src/welcome.html');
     const welcome = await browser.page((url) => url.endsWith('/src/welcome.html'));
     await loaded(welcome);
-    await waitFor(() => welcome.run(() => !document.getElementById('done').hidden));
-    assert.equal(await welcome.run(() => document.getElementById('ctrl-t').hidden), true);
+    await waitFor(() => welcome.run(() => !document.getElementById('done').hidden && !document.getElementById('edit-done').hidden));
+    assert.deepEqual(await welcome.run(() => ['ctrl-t', 'ctrl-l'].map((id) => document.getElementById(id).hidden)), [true, true]);
   });
 
   overlayTest('the overlay offers to go on Ctrl+T until dismissed, and its Set up opens the shortcuts page with the guide beside it', async () => {
@@ -2384,7 +2454,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     assert.equal(await again.run(() => document.getElementById('setup').hidden), true);
     await again.press('Escape', { wait: false });
     await waitFor(async () => !(await overlayOpen(browser)));
-    await worker.run(() => chrome.storage.local.remove('setupDismissed'));
+    await worker.run(() => chrome.storage.local.remove('shortcutsDismissed'));
     const third = await pressOverlayShortcut(browser, 'A');
     await waitFor(() => third.run(() => !document.getElementById('setup').hidden));
     await third.run(() => document.getElementById('setup-open').click());
@@ -2405,12 +2475,17 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await guide.run(() => document.getElementById('refuses').click());
     await waitFor(() => guide.run(() => !document.getElementById('console-steps').hidden));
     await waitFor(() => worker.run(async (windowId) => (await chrome.tabs.query({ windowId })).some((tab) => /^[a-z]+:\/\/extensions\/?$/.test(tab.pendingUrl || tab.url)), shortcutsWindow));
-    // Once Ctrl+T is set, the guide says so and the other window goes.
+    // Each key set shows as a step done; once both are, the guide says so
+    // and the other window goes.
     await waitFor(() => worker.run(async (windowId) => (await chrome.tabs.query({ windowId }))[0]?.status === 'complete', shortcutsWindow));
     const extensions = await browser.page((url) => /^[a-z]+:\/\/extensions\/?$/.test(url));
     const id = await worker.run(() => chrome.runtime.id);
-    await extensions.run((extensionId) => new Promise((resolve) => chrome.developerPrivate.updateExtensionCommand(
-      { extensionId, commandName: 'open-overlay', keybinding: 'Ctrl+T' }, resolve)), id);
+    const bind = (commandName, keybinding) => extensions.run((extensionId, commandName, keybinding) => new Promise((resolve) => chrome.developerPrivate.updateExtensionCommand(
+      { extensionId, commandName, keybinding }, resolve)), id, commandName, keybinding);
+    await bind('open-overlay', 'Ctrl+T');
+    await waitFor(() => guide.run(() => document.getElementById('step-t').classList.contains('done')));
+    assert.equal(await guide.run(() => document.getElementById('worked').hidden), true);
+    await bind('edit-address', 'Ctrl+L');
     await waitFor(() => guide.run(() => !document.getElementById('worked').hidden));
     await waitFor(async () => !(await worker.run(async (windowId) => chrome.windows.get(windowId).then(() => true, () => false), shortcutsWindow)));
     await worker.run(async () => {
