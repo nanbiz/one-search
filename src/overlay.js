@@ -2,6 +2,8 @@ import { containsWords, matchScore } from './match.js';
 import { browserPages, quickActions } from './quick-actions.js';
 import { chatSearch } from './chat-search.js';
 import { shortcutsSet } from './shortcut.js';
+import { KEEP_QUERY_MS } from './kept-query.js';
+import { searchTermIn } from './search-term.js';
 
 // What fails on this page goes to the worker, which reports it (report.js).
 const forwardError = (error) => chrome.runtime.sendMessage({ type: 'reportError', where: 'overlay', error: { name: error?.name, message: String(error?.message ?? error), stack: error?.stack } }).catch(() => {});
@@ -35,7 +37,6 @@ const overlayPages = [`chrome-extension://${chrome.runtime.id}/src/overlay.html`
 
 // The text of an overlay closed without a choice is kept for this long, so
 // opening it again over the same tab brings the text back.
-const KEEP_QUERY_MS = 45_000;
 // Actions are offered from this many letters on, unless the name matches
 // exactly or from its start, and at most this many of them.
 const ACTION_MIN_QUERY = 3;
@@ -214,29 +215,8 @@ async function readSearchAddresses() {
   if (!numberMode && !siteSearch) render();
 }
 
-// The term a search results page was asked for, read off its address by its
-// site's search address, or null.
 function searchTermOf(url) {
-  const address = searchAddressOf(url);
-  if (!address) return null;
-  try {
-    const page = new URL(url);
-    const template = new URL(address.replaceAll('{{{s}}}', 'TERM_HERE'));
-    if (hostOf(template.href) !== hostOf(page.href)) return null;
-    for (const [name, value] of template.searchParams) {
-      if (!value.includes('TERM_HERE') || template.pathname !== page.pathname) continue;
-      const [before, after] = value.split('TERM_HERE');
-      const found = page.searchParams.get(name) ?? '';
-      return found.startsWith(before) && found.endsWith(after) ? found.slice(before.length, found.length - after.length) || null : null;
-    }
-    const [before, after] = template.pathname.split('TERM_HERE');
-    if (after !== undefined && page.pathname.startsWith(before) && page.pathname.endsWith(after) && page.pathname.length > before.length + after.length) {
-      return decodeURIComponent(page.pathname.slice(before.length, page.pathname.length - after.length)).replaceAll('+', ' ');
-    }
-  } catch {
-    // An address the URL parser does not take holds no search.
-  }
-  return null;
+  return searchTermIn(url, searchAddresses);
 }
 
 function searchAddressOf(url) {

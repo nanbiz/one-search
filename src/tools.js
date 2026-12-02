@@ -2,6 +2,9 @@
 // closes the window's other tabs, both run from the extension's service
 // worker.
 
+import { KEEP_QUERY_MS } from './kept-query.js';
+import { searchTermOfPage } from './site-search.js';
+
 const overlayPath = 'src/overlay.html';
 // The overlay as a tab of its own lives at the extension's fixed address,
 // which stays the same across browser starts. chrome.runtime.getURL can give
@@ -48,7 +51,7 @@ async function openOverlayTab(windowId, open) {
 // Opens the overlay over the page in the tab, centred over the page dimmed and
 // blurred, or closes it where it is open already. Runs in the
 // page, so it is self-contained.
-function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false, expect = 0, pressedAt = 0) {
+function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false, expect = 0, pressedAt = 0, prefill = null) {
   const id = 'one-search-overlay';
   const open = document.getElementById(id);
   if (open) {
@@ -131,6 +134,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     + 'svg{width:20px;height:20px;flex:none}'
     + '.text{flex:1;min-width:0;padding:18px 0;font-size:1.15em;white-space:pre;overflow:hidden}'
     + '.text:empty::before{content:"Search or enter address";color:#71717a}'
+    + '.kept{background:Highlight;color:HighlightText}'
     + '@media (prefers-color-scheme:dark){.box,.panel{background:#1f1f23;color:#e4e4e7;border-color:#34343a}.text:empty::before{color:#8b8b93}}'
     + '</style><div class="stage"><div class="holder"><div class="shade"></div><div class="window" hidden><div class="panel"></div></div><div class="box"><div class="bar">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="#8b8b93" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>'
@@ -143,6 +147,25 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   };
   unzoom(zoom);
   const shellText = shellRoot.querySelector('.text');
+  // What the overlay's field opens with is shown here as it will show it: a
+  // query kept from its last opening, or on Ctrl+L the page's address,
+  // selected, so a key typed replaces it; a search page's term with the
+  // cursor after it, so a key typed adds to it.
+  const showTyped = (text) => {
+    if (!prefill?.text) {
+      shellText.textContent = text;
+    } else if (!prefill.selected) {
+      shellText.textContent = prefill.text + text;
+    } else if (text) {
+      shellText.textContent = text;
+    } else {
+      const selected = document.createElement('span');
+      selected.className = 'kept';
+      selected.textContent = prefill.text;
+      shellText.replaceChildren(selected);
+    }
+  };
+  showTyped('');
   let ready = false;
   const show = (shown) => {
     dialog.style.opacity = shown ? '1' : '0';
@@ -167,7 +190,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
       if (isMark || isModifier) continue;
       held = backspace ? held.slice(0, -1) : held + text;
     }
-    if (held) shellText.textContent = held;
+    if (held) showTyped(held);
   }
   // What went to the frame already, with its start; the bar here shows both.
   let given = '';
@@ -177,7 +200,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
     if (event.key.length === 1) held += event.key;
     else if (event.key === 'Backspace') held = held.slice(0, -1);
     else return;
-    shellText.textContent = given + held;
+    showTyped(given + held);
     heldKeys.add(event.code);
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -189,7 +212,7 @@ function toggleInPage(path, query, openOnly = false, zoom = 1, shortcut = false,
   };
   const holdPaste = (event) => {
     held += event.clipboardData?.getData('text/plain') ?? '';
-    shellText.textContent = given + held;
+    showTyped(given + held);
     event.preventDefault();
     event.stopImmediatePropagation();
   };
@@ -481,6 +504,20 @@ const boxHeightRead = chrome.storage.session.get('boxHeight').then(({ boxHeight:
   if (kept > 0 && !boxHeight) boxHeight = kept;
 }, () => {});
 
+// The query the overlay keeps for a moment after it closes (overlay.js
+// keepQuery), held here too, so the bar drawn in the page opens with it.
+let keptQuery = null;
+const keptQueryRead = chrome.storage.session.get('overlayQuery').then(({ overlayQuery }) => {
+  if (keptQuery === null) keptQuery = overlayQuery ?? null;
+}, () => {});
+chrome.storage.session.onChanged?.addListener((changes) => {
+  if (changes.overlayQuery) keptQuery = changes.overlayQuery.newValue ?? null;
+});
+function keptQueryFor(tabId) {
+  if (!keptQuery?.text || keptQuery.tabId !== tabId || Date.now() - keptQuery.at >= KEEP_QUERY_MS) return '';
+  return keptQuery.text;
+}
+
 export function overlayHeight(height) {
   if (!(height > 0) || height === boxHeight) return;
   boxHeight = height;
@@ -546,8 +583,11 @@ export async function toggleOverlay(tab, { shortcut = false, edit = false } = {}
     // A page busy with its own work runs the code that draws the overlay once
     // it gets to it, which no extension can bring forward; the overlay then
     // appears over the page as soon as the page lets it.
-    await boxHeightRead;
-    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, edit ? 0 : boxHeight, key], injectImmediately: true });
+    const [, , term] = await Promise.all([boxHeightRead, keptQueryRead, edit ? searchTermOfPage(tab.url ?? '') : null]);
+    const prefill = edit
+      ? (term ? { text: term, selected: false } : { text: tab.url ?? '', selected: true })
+      : { text: keptQueryFor(tab.id), selected: true };
+    const [{ result } = {}] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: toggleInPage, args: [overlayPath, query, false, zoomOf(tab.id), shortcut, edit ? 0 : boxHeight, key, prefill], injectImmediately: true });
     if (result?.opened) {
       const site = hostnameOf(tab.url);
       opening.set(tab.id, { at: new Date(key).toISOString(), site, loading: tab.status === 'loading', readyState: result.readyState, workerAge: key - workerStarted, pageRan: result.opened - key, injected: Date.now() - key, key });

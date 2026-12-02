@@ -387,5 +387,71 @@
       "then": "undecided",
       "code": "the browser moves the keyboard to the next control"
     }
-  ]
+  ],
+  "openings": {
+    "about": "What the overlay meets when it opens, against how it is opened. The bar the page draws at the press shows what the overlay's first frame will show, so nothing changes when the frame takes its place. Checked by spec/check like the rows above.",
+    "modes": {
+      "kept": [
+        "none",
+        "this-tab",
+        "other-tab",
+        "expired",
+        "site-search"
+      ],
+      "via": [
+        "shortcut",
+        "ctrl-l"
+      ]
+    },
+    "rows": [
+      {
+        "when": {
+          "kept": "this-tab",
+          "via": "shortcut"
+        },
+        "then": "opens with the kept query selected, in the page's bar from the press on; a key typed replaces it",
+        "test": "opened again with a query kept from before, the bar drawn in the page shows it selected at once, and a key typed replaces it"
+      },
+      {
+        "when": {
+          "kept": "none",
+          "via": "shortcut"
+        },
+        "then": "opens empty, the page's bar showing the placeholder",
+        "test": "the overlay's bar shows at once with what is typed, before its frame has loaded, where the overlay then draws it"
+      },
+      {
+        "when": {
+          "kept": "other-tab",
+          "via": "shortcut"
+        },
+        "then": "opens empty: a query belongs to the tab it was typed over",
+        "test": null
+      },
+      {
+        "when": {
+          "kept": "expired",
+          "via": "shortcut"
+        },
+        "then": "opens empty once 45 s have passed since it closed",
+        "test": null
+      },
+      {
+        "when": {
+          "kept": "site-search",
+          "via": "shortcut"
+        },
+        "then": "opens empty: a search of one site is not kept, its text alone would come back as a search of the web",
+        "test": null
+      },
+      {
+        "when": {
+          "via": "ctrl-l"
+        },
+        "then": "opens with the page's address selected, or on a search results page the site's search with its term; a kept query is not used",
+        "code": "the page's bar shows the placeholder until the frame has drawn the address",
+        "test": null
+      }
+    ]
+  }
 }

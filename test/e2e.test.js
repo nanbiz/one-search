@@ -373,6 +373,32 @@ async function shortcutWithFrameHeld(page) {
   return paused;
 }
 
+// The bar the page draws before the overlay's frame has loaded, read through
+// its closed shadow root: where its box is, its text, and the part of the
+// text shown selected.
+async function shellBarOf(page) {
+  const { root } = await current.browser.connection.send('DOM.getDocument', { depth: -1, pierce: true }, page.sessionId);
+  const find = (node) => {
+    if (node.attributes?.includes('class') && node.attributes[node.attributes.indexOf('class') + 1] === 'box') return node;
+    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+      const found = find(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  const box = find(root);
+  if (!box) return null;
+  const { model } = await current.browser.connection.send('DOM.getBoxModel', { backendNodeId: box.backendNodeId }, page.sessionId);
+  const read = await current.browser.connection.send('DOM.resolveNode', { backendNodeId: box.backendNodeId }, page.sessionId)
+    .then(({ object }) => current.browser.connection.send('Runtime.callFunctionOn', {
+      objectId: object.objectId,
+      functionDeclaration: 'function () { const kept = this.querySelector(".kept"); return { text: this.textContent, selected: kept ? kept.textContent : null, selectedColor: kept ? getComputedStyle(kept).backgroundColor : null }; }',
+      returnByValue: true,
+    }, page.sessionId));
+  const [x, y, right] = model.border;
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(right - x), ...read.result.value };
+}
+
 // The overlay's opening, frame by frame: its animations run at a tenth of
 // their speed, so however fast the machine and whatever redraws the list
 // meanwhile, the panel's surface, every row and offer (place, opacity, icon)
@@ -1025,25 +1051,7 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
         }, page.sessionId);
       }
     }
-    // The bar drawn by the page, read through its closed shadow root.
-    const shellBar = async () => {
-      const { root } = await current.browser.connection.send('DOM.getDocument', { depth: -1, pierce: true }, page.sessionId);
-      const find = (node) => {
-        if (node.attributes?.includes('class') && node.attributes[node.attributes.indexOf('class') + 1] === 'box') return node;
-        for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
-          const found = find(child);
-          if (found) return found;
-        }
-        return null;
-      };
-      const box = find(root);
-      if (!box) return null;
-      const { model } = await current.browser.connection.send('DOM.getBoxModel', { backendNodeId: box.backendNodeId }, page.sessionId);
-      const text = await current.browser.connection.send('DOM.resolveNode', { backendNodeId: box.backendNodeId }, page.sessionId)
-        .then(({ object }) => current.browser.connection.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return this.textContent; }', returnByValue: true }, page.sessionId));
-      const [x, y, right] = model.border;
-      return { x: Math.round(x), y: Math.round(y), width: Math.round(right - x), text: text.result.value };
-    };
+    const shellBar = () => shellBarOf(page);
     const early = await waitFor(async () => {
       const bar = await shellBar();
       return bar?.text === 'gh' ? bar : null;
@@ -1068,6 +1076,40 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     // The same box, to the pixel the two measurements round to.
     for (const side of ['x', 'y', 'width']) assert.ok(Math.abs(early[side] - box[side]) <= 1, `${side}: ${JSON.stringify({ early, box })}`);
     assert.equal(await shellBar(), null);
+  });
+
+  overlayTest('opened again with a query kept from before, the bar drawn in the page shows it selected at once, and a key typed replaces it', async (context) => {
+    const { worker, browser } = await open();
+    const A = await createWindow(worker, 'A');
+    await waitFor(() => worker.run(async (url) => (await chrome.tabs.query({ url })).some((tab) => tab.active && tab.status === 'complete'), pageUrl('A')));
+    await focus(worker, A);
+    await waitFor(() => worker.run(async (id) => (await chrome.windows.getLastFocused()).id === id, A));
+    const page = await browser.page(pageUrl('A'));
+    await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
+    await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+    const first = await pressOverlayShortcut(browser, 'A');
+    await typeInto(first, 'span');
+    await first.press('Escape', { wait: false });
+    await waitFor(async () => !(await overlayOpen(browser)));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const paused = await shortcutWithFrameHeld(page);
+    if (!paused) return context.skip('the shortcut gave no access to the page this time');
+    // Before the overlay's frame has run at all, the page's bar holds the
+    // kept query, selected, as the overlay will show it.
+    const before = await shellBarOf(page);
+    assert.equal(before?.text, 'span', JSON.stringify(before));
+    assert.equal(before.selected, 'span');
+    assert.notEqual(before.selectedColor, 'rgba(0, 0, 0, 0)');
+    for (const type of ['keyDown', 'keyUp']) {
+      await current.browser.connection.send('Input.dispatchKeyEvent', {
+        type, key: 'x', code: 'KeyX', text: type === 'keyDown' ? 'x' : undefined, windowsVirtualKeyCode: 88, nativeVirtualKeyCode: 88,
+      }, page.sessionId);
+    }
+    await waitFor(async () => (await shellBarOf(page))?.text === 'x');
+    assert.equal((await shellBarOf(page)).selected, null);
+    await current.browser.connection.send('Runtime.runIfWaitingForDebugger', {}, paused);
+    const frame = await overlayFrame(browser);
+    await waitFor(() => frame.run(() => document.getElementById('query').value === 'x'));
   });
 
   overlayTest('over a page busy for most of a second the overlay opens over the page once it is free, never as a tab', async () => {
@@ -2324,7 +2366,10 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
 
   // Puts the extension's command on a key, as the browser's shortcuts page
   // does, and presses that key on the page until the overlay is over it.
-  async function pressBoundKey(worker, browser, commandName, keybinding, url, key) {
+  // With held set, the overlay's frame is kept from running once it starts,
+  // so the bar the page draws can be read; the frame's session comes back as
+  // paused, for Runtime.runIfWaitingForDebugger.
+  async function pressBoundKey(worker, browser, commandName, keybinding, url, key, { held = false } = {}) {
     const extensions = await worker.run(async () => (await chrome.tabs.create({ url: 'chrome://extensions', active: false })).id);
     await waitFor(() => worker.run(async (id) => (await chrome.tabs.get(id)).status === 'complete', extensions));
     const settings = await browser.page((candidate) => /^[a-z]+:\/\/extensions/.test(candidate));
@@ -2337,9 +2382,22 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     const page = await browser.page(url);
     await current.browser.connection.send('Page.bringToFront', {}, page.sessionId);
     await current.browser.connection.send('Emulation.setFocusEmulationEnabled', { enabled: true }, page.sessionId);
+    let paused = null;
+    if (held) {
+      current.browser.connection.onEvent((message) => {
+        if (message.method === 'Target.attachedToTarget' && message.sessionId === page.sessionId && message.params.targetInfo.type === 'iframe') paused ??= message.params.sessionId;
+      });
+      await current.browser.connection.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, page.sessionId);
+    }
     for (let attempt = 1; ; attempt++) {
       for (const type of ['rawKeyDown', 'keyUp']) {
         current.browser.connection.send('Input.dispatchKeyEvent', { type, ...key, modifiers: 2 }, page.sessionId).catch(() => {});
+      }
+      if (held) {
+        const started = await waitFor(() => paused, { timeout: 8_000 }).then(() => true, () => false);
+        if (started) return { page, paused };
+        if (attempt === SHORTCUT_TRIES) throw new NoOverlayInPage('the key was given no access to the page');
+        continue;
       }
       const opened = await waitFor(async () => (await browser.targets()).some((info) => info.type === 'iframe' && info.url.includes('/src/overlay.html')), { timeout: 8_000 }).then(() => true, () => false);
       if (opened) return { page, frame: await overlayFrame(browser) };
@@ -2390,6 +2448,29 @@ describe('overlay and toolbar button', { skip, concurrency: 1 }, () => {
     await frame.press('Enter', { wait: false });
     await waitFor(async () => (await tabsIn(worker, A)).some((tab) => tab.active && tab.url === `${origin}/find?q=spanish%20stories%20beginner`));
     assert.equal((await tabsIn(worker, A)).length, before);
+  });
+
+  overlayTest('on Ctrl+L the bar drawn in the page holds what the overlay will: the address selected, or a search page\'s term with the cursor after it', async (context) => {
+    if (/vivaldi/i.test(executable ?? '')) return context.skip('Vivaldi gives the shortcut no access to the page on the CI runner');
+    const { worker, browser } = await open();
+    await worker.run((address) => chrome.storage.local.set({ learnedSearch: { '127.0.0.1': address } }), `${origin}/find?q={{{s}}}`);
+    const A = await createWindow(worker, 'A');
+    const plain = await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', pageUrl('A'), CTRL_L, { held: true });
+    await waitFor(async () => (await shellBarOf(plain.page))?.text === pageUrl('A'));
+    assert.equal((await shellBarOf(plain.page)).selected, pageUrl('A'));
+    await current.browser.connection.send('Runtime.runIfWaitingForDebugger', {}, plain.paused);
+    const first = await overlayFrame(browser);
+    await waitFor(() => first.run(() => document.getElementById('query').value !== ''));
+    await first.press('Escape', { wait: false });
+    await waitFor(async () => !(await overlayOpen(browser)));
+    const results = `${origin}/find?q=spanish+stories`;
+    await worker.run(async ([windowId, url]) => chrome.tabs.update((await chrome.tabs.query({ windowId, active: true }))[0].id, { url }), [A, results]);
+    const search = await pressBoundKey(worker, browser, 'edit-address', 'Ctrl+L', results, CTRL_L, { held: true });
+    await waitFor(async () => (await shellBarOf(search.page))?.text === 'spanish stories');
+    assert.equal((await shellBarOf(search.page)).selected, null);
+    await current.browser.connection.send('Runtime.runIfWaitingForDebugger', {}, search.paused);
+    const frame = await overlayFrame(browser);
+    await waitFor(() => frame.run(() => document.getElementById('query').value === 'spanish stories'));
   });
 
   // Each way the overlay opens, with each way of pressing Alt in it: the box

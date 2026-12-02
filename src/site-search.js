@@ -3,6 +3,7 @@
 // the list shipped with the extension.
 
 import { chatSearch } from './chat-search.js';
+import { searchTermIn } from './search-term.js';
 
 const PAGES = { origins: ['<all_urls>'] };
 const SCRIPT = { id: 'learn-search', js: ['src/early-keys.js', 'src/text-box.js', 'src/learn-search.js'], matches: ['http://*/*', 'https://*/*'], runAt: 'document_idle' };
@@ -145,4 +146,19 @@ export async function retryUnfound() {
     await chrome.storage.local.set({ learnedSearch: Object.fromEntries(found) });
   }).catch(() => {});
   await writing;
+}
+
+// The search term of a search results page, for the bar the page draws at
+// Ctrl+L. The learned searches are held here as they change, so after the
+// first press this reads nothing.
+let learned = null;
+chrome.storage.local.onChanged?.addListener((changes) => {
+  if (changes.learnedSearch) learned = changes.learnedSearch.newValue ?? {};
+});
+export async function searchTermOfPage(url) {
+  [shipped, learned] = await Promise.all([
+    shipped ?? fetch(chrome.runtime.getURL('src/site-search.json')).then((response) => response.json()).catch(() => ({})),
+    learned ?? chrome.storage.local.get('learnedSearch').then(({ learnedSearch }) => learnedSearch ?? {}, () => ({})),
+  ]);
+  return searchTermIn(url, { ...learned, ...shipped, ...chatSearch });
 }

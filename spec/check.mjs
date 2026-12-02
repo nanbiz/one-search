@@ -47,6 +47,23 @@ if (table) {
   counts['cells covered twice'] = overlapping;
   counts['cells undecided'] = undecided;
   counts['decided rows without a test'] = table.rows.filter((row) => row.then !== 'undecided' && !row.test).length;
+  if (table.openings) {
+    const { modes, rows } = table.openings;
+    const names = Object.keys(modes);
+    const all = names.reduce((acc, name) => acc.flatMap((combo) => modes[name].map((value) => ({ ...combo, [name]: value }))), [{}]);
+    let open = 0;
+    for (const combo of all) {
+      const found = rows.filter((row) => matches(row.when, combo));
+      if (found.length !== 1) {
+        open++;
+        notes.push(`opening ${found.length ? 'covered twice' : 'uncovered'}: ${Object.values(combo).join('/')}`);
+      }
+    }
+    counts['opening cells'] = all.length;
+    counts['opening cells uncovered or twice'] = open;
+    counts['opening rows without a test'] = rows.filter((row) => row.then !== 'undecided' && !row.test).length;
+    counts['opening rows where the code differs'] = rows.filter((row) => row.code).length;
+  }
 }
 
 const bounds = load('bounds.json');
